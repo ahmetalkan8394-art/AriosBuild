@@ -1,0 +1,1255 @@
+#import <UIKit/UIKit.h>
+#import <Security/Security.h>
+#import <QuartzCore/QuartzCore.h>
+#import <CommonCrypto/CommonDigest.h>
+#include <objc/message.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+static NSString *ARMD5Hex(NSString *input) {
+    const char *cStr = [input UTF8String];
+    if (!cStr) return @"";
+    unsigned char digest[CC_MD5_DIGEST_LENGTH];
+    CC_MD5(cStr, (CC_LONG)strlen(cStr), digest);
+    NSMutableString *out = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) {
+        [out appendFormat:@"%02x", digest[i]];
+    }
+    return out;
+}
+
+static NSString *ARHash5(NSString *input) {
+    NSString *h = input ?: @"";
+    for (int i = 0; i < 5; i++) {
+        h = ARMD5Hex(h);
+    }
+    return h;
+}
+
+static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expectedHash5) {
+    NSMutableData *raw = [NSMutableData dataWithLength:len];
+    uint8_t *dst = (uint8_t *)raw.mutableBytes;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t k = (uint8_t)((0x5A + (i * 17)) ^ 0xA5);
+        dst[i] = buf[i] ^ k;
+    }
+    NSString *decoded = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
+    if (!decoded) return @"";
+    if (expectedHash5.length > 0 && ![ARHash5(decoded) isEqualToString:expectedHash5]) {
+        return @"";
+    }
+    return decoded;
+}
+
+static NSString *AREndpointBaseURL(void) {
+    static const uint8_t d[] = {
+        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x30,0x21,0xd6,0x9e,0xe2,0xe0,0x84,0x93,
+        0xbc,0xf3,0x5f,0x51,0x7b,0x34,0x16,0x2b,0x3a,0x89,0xd0,0xf0,0xfa,0xcd,0x9e,0xa4,
+        0xba,0x4d,0x52,0x57,0x70,0x0f,0x3c,0x7a,0xd7,0xde,0xf1,0xaf,0x88,0x97,0xb4,0xe1
+    };
+    return ARUnmaskStream(d, sizeof(d), @"8ea42895b740493019da83549e260ff6");
+}
+
+static NSString *ARIconURL(void) {
+    static const uint8_t d[] = {
+        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x26,0x24,0xc8,0xdf,0xf0,0xbf,0x9b,0x95,
+        0xbf,0xf0,0x4a,0x57,0x66,0x35,0x1c,0x29,0x36,0xc1,0xd4,0xf3,0xbc,0x83,0x8f,0xe2,
+        0xaf,0x40,0x5e
+    };
+    return ARUnmaskStream(d, sizeof(d), @"3cd988ad1eaab45ee0477aa668228af2");
+}
+
+static NSString *ARPanelLogoURL(void) {
+    return @"https://arios-vip.com/images/ar.png";
+}
+
+static NSString *ARTgAppURL(void) {
+    static const uint8_t d[] = {
+        0x8b,0xa9,0xe3,0x07,0x14,0x78,0x00,0x07,0x28,0x3a,0xd7,0xd5,0xbc,0xf6,0x82,0x91,
+        0xae,0xb7,0x47,0x05,0x6a,0x68,0x10,0x29,0x25,0xc3,0xd4,0xe5
+    };
+    return ARUnmaskStream(d, sizeof(d), @"883817245034a0475d09a6557bb39240");
+}
+
+static NSString *ARTgWebURL(void) {
+    static const uint8_t d[] = {
+        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x33,0x78,0xcc,0xd5,0xac,0xf3,0x9f,0x99,
+        0xa2,0xac,0x4c,0x5d,0x6e
+    };
+    return ARUnmaskStream(d, sizeof(d), @"1c11cb71abe43206fdec41e3ce5bbfc7");
+}
+
+static NSString *ARVaultService(void) {
+    static const uint8_t d[] = {
+        0x9c,0xa1,0xb4,0x06,0x5a,0x78,0x0c,0x1b,0x34,0x20,0xc8,0xc0,0xad,0xe1,0x88,0x9f,
+        0xba,0xac,0x4c,0x16,0x7d,0x7b,0x00,0x28,0x23
+    };
+    return ARUnmaskStream(d, sizeof(d), @"e463e78becfa0dbfc87c8a9ae9dbe65a");
+}
+
+static UIColor *ARNeonPurple(CGFloat alpha) {
+    return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
+}
+
+static UIColor *ARNeonBright(CGFloat alpha) {
+    return [UIColor colorWithRed:0.90 green:0.36 blue:1.0 alpha:alpha];
+}
+
+static UIColor *ARRedTitleColor(CGFloat alpha) {
+    return [UIColor colorWithRed:1.0 green:0.18 blue:0.24 alpha:alpha];
+}
+
+static NSTimeZone *ARIstanbulTimeZone(void) {
+    return [NSTimeZone timeZoneWithName:@"Europe/Istanbul"] ?: [NSTimeZone localTimeZone];
+}
+
+static BOOL ARIsTurkish(void) {
+    NSString *lang = [[NSLocale preferredLanguages] firstObject] ?: @"en";
+    return [lang.lowercaseString hasPrefix:@"tr"];
+}
+
+static NSString *ARText(NSString *en, NSString *tr) {
+    return ARIsTurkish() ? tr : en;
+}
+
+static BOOL ARIsDebuggerAttached(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0) {
+        return (info.kp_proc.p_flag & P_TRACED) != 0;
+    }
+    return NO;
+}
+
+static BOOL ARHasProxyEnabled(void) {
+    NSDictionary *proxySettings = CFBridgingRelease(CFNetworkCopySystemProxySettings());
+    if (!proxySettings) return NO;
+    return ([proxySettings[@"HTTPEnable"] boolValue] || [proxySettings[@"HTTPSEnable"] boolValue]);
+}
+
+static NSString *ARReadVault(NSString *key) {
+    NSString *srv = ARVaultService();
+    if (srv.length == 0) return nil;
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: srv,
+        (__bridge id)kSecAttrAccount: ARHash5(key),
+        (__bridge id)kSecReturnData: @YES
+    };
+    CFTypeRef outRef = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &outRef) == errSecSuccess && outRef) {
+        NSData *data = (__bridge_transfer NSData *)outRef;
+        NSString *val = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (val.length > 0) return val;
+    }
+    return nil;
+}
+
+static void ARWriteVault(NSString *key, NSString *val) {
+    NSString *srv = ARVaultService();
+    if (!val || srv.length == 0) return;
+    NSString *acc = ARHash5(key);
+    NSData *data = [val dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *delQ = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: srv,
+        (__bridge id)kSecAttrAccount: acc
+    };
+    SecItemDelete((__bridge CFDictionaryRef)delQ);
+
+    NSDictionary *addQ = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: srv,
+        (__bridge id)kSecAttrAccount: acc,
+        (__bridge id)kSecValueData: data,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    };
+    SecItemAdd((__bridge CFDictionaryRef)addQ, NULL);
+}
+
+static void ARClearSessionVault(void) {
+    NSString *srv = ARVaultService();
+    if (srv.length == 0) return;
+    for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
+        NSDictionary *delQ = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: srv,
+            (__bridge id)kSecAttrAccount: ARHash5(k)
+        };
+        SecItemDelete((__bridge CFDictionaryRef)delQ);
+    }
+}
+
+static NSString *ARDeviceUUID(void) {
+    NSString *existing = ARReadVault(@"udid_token");
+    if (existing.length > 0) return existing;
+    NSString *idfv = [UIDevice currentDevice].identifierForVendor.UUIDString ?: [[NSUUID UUID] UUIDString];
+    NSString *clean = [[idfv stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
+    NSString *fresh = [NSString stringWithFormat:@"UDID-%@", clean];
+    ARWriteVault(@"udid_token", fresh);
+    return fresh;
+}
+
+static UIImage *ARSysIcon(NSString *sfName, NSString *fallbackGlyph) {
+    if (@available(iOS 13.0, *)) {
+        UIImage *img = [UIImage systemImageNamed:sfName];
+        if (img) return img;
+    }
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(18, 18), NO, 0.0);
+    [fallbackGlyph drawAtPoint:CGPointMake(2, 1) withAttributes:@{
+        NSFontAttributeName: [UIFont boldSystemFontOfSize:13],
+        NSForegroundColorAttributeName: [UIColor whiteColor]
+    }];
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return out;
+}
+
+static UIImage *ARTelegramBadgeIcon(void) {
+    CGSize sz = CGSizeMake(18, 18);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.16 green:0.65 blue:0.95 alpha:1.0].CGColor);
+    CGContextFillEllipseInRect(ctx, CGRectMake(0, 0, sz.width, sz.height));
+
+    UIBezierPath *plane = [UIBezierPath bezierPath];
+    [plane moveToPoint:CGPointMake(4.0, 9.2)];
+    [plane addLineToPoint:CGPointMake(14.0, 5.0)];
+    [plane addLineToPoint:CGPointMake(11.6, 14.0)];
+    [plane addLineToPoint:CGPointMake(8.6, 10.8)];
+    [plane addLineToPoint:CGPointMake(12.2, 7.0)];
+    [plane addLineToPoint:CGPointMake(7.2, 10.4)];
+    [plane closePath];
+    [[UIColor whiteColor] setFill];
+    [plane fill];
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, BOOL flicker) {
+    if (!layer) return;
+    layer.shadowColor = glowColor.CGColor;
+    layer.shadowOffset = CGSizeZero;
+    layer.shadowRadius = 10.0;
+    layer.shadowOpacity = 0.85;
+
+    CABasicAnimation *glowAnim = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+    glowAnim.fromValue = flicker ? @0.30 : @0.45;
+    glowAnim.toValue = @0.95;
+    glowAnim.duration = flicker ? 0.22 : 1.1;
+    glowAnim.autoreverses = YES;
+    glowAnim.repeatCount = HUGE_VALF;
+    [layer addAnimation:glowAnim forKey:@"arNeonPulse"];
+}
+
+static CGFloat ARScreenScaleFactor(CGRect bounds) {
+    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    CGFloat minSide = MIN(bounds.size.width, bounds.size.height);
+    if (isPad) {
+        return MIN(1.35, MAX(1.0, minSide / 768.0));
+    }
+    return MIN(1.10, MAX(0.88, minSide / 390.0));
+}
+
+static NSArray<UIWindow *> *ARAllAppWindows(void) {
+    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+    UIApplication *app = [UIApplication sharedApplication];
+    if (@available(iOS 13.0, *)) {
+        for (UIWindowScene *sc in app.connectedScenes) {
+            for (UIWindow *w in sc.windows) {
+                if (w && ![wins containsObject:w]) {
+                    [wins addObject:w];
+                }
+            }
+        }
+    }
+    for (UIWindow *w in app.windows) {
+        if (w && ![wins containsObject:w]) {
+            [wins addObject:w];
+        }
+    }
+    return wins;
+}
+
+static BOOL ARIsExternalModWindowOrView(NSString *name) {
+    if (name.length == 0) return NO;
+    NSArray<NSString *> *tokens = @[
+        @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
+        @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
+        @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu"
+    ];
+    for (NSString *t in tokens) {
+        if ([name containsString:t]) return YES;
+    }
+    return NO;
+}
+
+static BOOL ARIsProtectedOwnView(UIView *view, UIWindow *protectedWindow) {
+    if (!view || !protectedWindow) return NO;
+    if (view == protectedWindow || view == protectedWindow.rootViewController.view) return YES;
+    if ([view isDescendantOfView:protectedWindow.rootViewController.view]) return YES;
+    return NO;
+}
+
+// MeemoApp harici menulerini gizle veya ikon tiklandiginda kontrollu sekilde ac/kapat
+static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow) {
+    for (UIWindow *w in ARAllAppWindows()) {
+        if (w == protectedWindow) continue;
+        NSString *wCls = NSStringFromClass([w class]);
+        BOOL looksLikeModOverlay = (w.windowLevel > UIWindowLevelNormal + 1.0) ||
+                                    ARIsExternalModWindowOrView(wCls);
+        if (looksLikeModOverlay) {
+            w.hidden = !visible;
+            w.alpha = visible ? 1.0 : 0.0;
+            w.userInteractionEnabled = visible;
+            if (visible) {
+                [w makeKeyAndVisible];
+            }
+        } else {
+            for (UIView *sub in w.subviews) {
+                if (ARIsProtectedOwnView(sub, protectedWindow)) continue;
+                NSString *subCls = NSStringFromClass([sub class]);
+                if (ARIsExternalModWindowOrView(subCls)) {
+                    sub.hidden = !visible;
+                    sub.alpha = visible ? 1.0 : 0.0;
+                    sub.userInteractionEnabled = visible;
+                    if (visible && sub.superview) {
+                        [sub.superview bringSubviewToFront:sub];
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuShownState) {
+    BOOL nextVisible = !(*menuShownState);
+    *menuShownState = nextVisible;
+    ARSetExternalModMenusVisible(nextVisible, protectedWindow);
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    NSString *noteName = nextVisible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
+    [nc postNotificationName:noteName object:nil];
+
+    for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu"]) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+        for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance"]) {
+            SEL fs = NSSelectorFromString(factorySel);
+            if ([cls respondsToSelector:fs]) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
+                SEL targetSel = NSSelectorFromString(nextVisible ? @"show" : @"hide");
+                if (inst && [inst respondsToSelector:targetSel]) {
+                    ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
+                }
+            }
+        }
+    }
+}
+
+@interface ARPassthroughWindow : UIWindow
+@end
+
+@implementation ARPassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit == self || hit == self.rootViewController.view) {
+        return nil;
+    }
+    return hit;
+}
+@end
+
+@interface ARFloatingIconView : UIView
+@property (nonatomic, strong) UIImageView *imgView;
+@property (nonatomic, strong) UILabel *fallbackLbl;
+@property (nonatomic, assign) BOOL didDrag;
+@property (nonatomic, copy) void (^onTap)(void);
+@end
+
+@implementation ARFloatingIconView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.cornerRadius = frame.size.width * 0.5;
+        self.layer.masksToBounds = NO;
+        self.layer.borderWidth = 1.6;
+        self.layer.borderColor = ARNeonPurple(0.95).CGColor;
+        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.13 alpha:0.92];
+        ARApplyNeonPulse(self.layer, ARNeonPurple(0.95), NO);
+
+        UIView *clipHolder = [[UIView alloc] initWithFrame:self.bounds];
+        clipHolder.layer.cornerRadius = frame.size.width * 0.5;
+        clipHolder.layer.masksToBounds = YES;
+        [self addSubview:clipHolder];
+
+        _imgView = [[UIImageView alloc] initWithFrame:clipHolder.bounds];
+        _imgView.contentMode = UIViewContentModeScaleAspectFill;
+        _imgView.clipsToBounds = YES;
+        [clipHolder addSubview:_imgView];
+
+        _fallbackLbl = [[UILabel alloc] initWithFrame:clipHolder.bounds];
+        _fallbackLbl.text = @"AR";
+        _fallbackLbl.textAlignment = NSTextAlignmentCenter;
+        _fallbackLbl.textColor = ARNeonBright(0.98);
+        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightBold];
+        [clipHolder addSubview:_fallbackLbl];
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        [self addGestureRecognizer:pan];
+
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
+        [self addGestureRecognizer:tap];
+
+        [self fetchIcon];
+    }
+    return self;
+}
+
+- (void)fetchIcon {
+    NSString *urlStr = ARIconURL();
+    if (urlStr.length == 0) return;
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return;
+    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (!data || err) return;
+        UIImage *img = [UIImage imageWithData:data];
+        if (!img) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.imgView.image = img;
+            self.fallbackLbl.hidden = YES;
+        });
+    }] resume];
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *parent = self.superview;
+    if (!parent) return;
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.didDrag = NO;
+    }
+
+    CGPoint delta = [pan translationInView:parent];
+    if (fabs(delta.x) > 2.0 || fabs(delta.y) > 2.0) {
+        self.didDrag = YES;
+    }
+
+    CGPoint c = self.center;
+    c.x += delta.x;
+    c.y += delta.y;
+
+    CGFloat padX = self.bounds.size.width * 0.5 + 8.0;
+    CGFloat padY = self.bounds.size.height * 0.5 + 8.0;
+    c.x = MIN(MAX(c.x, padX), parent.bounds.size.width - padX);
+    c.y = MIN(MAX(c.y, padY), parent.bounds.size.height - padY);
+
+    self.center = c;
+    [pan setTranslation:CGPointZero inView:parent];
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            self.didDrag = NO;
+        });
+    }
+}
+
+- (void)handleTap {
+    if (self.didDrag) return;
+    if (self.onTap) self.onTap();
+}
+
+@end
+
+@interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
+@property (nonatomic, strong) ARPassthroughWindow *overlayWin;
+@property (nonatomic, strong) UIView *dimBackdrop;
+@property (nonatomic, strong) UIView *authCard;
+@property (nonatomic, strong) UIButton *topResetGuestBtn;
+@property (nonatomic, strong) UIImageView *logoView;
+@property (nonatomic, strong) UILabel *logoFallbackLbl;
+@property (nonatomic, strong) UITextField *keyInput;
+@property (nonatomic, strong) UIButton *eyeBtn;
+@property (nonatomic, strong) UILabel *statusLbl;
+@property (nonatomic, strong) ARFloatingIconView *floatingIcon;
+@property (nonatomic, strong) UILabel *expiryLbl;
+@property (nonatomic, strong) NSTimer *watchTimer;
+@property (nonatomic, strong) NSTimer *liveTimer;
+@property (nonatomic, strong) NSTimer *startupHideTimer;
+@property (nonatomic, strong) NSDate *expiresAt;
+@property (nonatomic, copy) NSString *welcomeText;
+@property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL authorized;
+@property (nonatomic, assign) BOOL externalMenuShown;
+@property (nonatomic, assign) NSInteger tickCounter;
+@end
+
+@implementation AriosMenuKeyManager
+
++ (instancetype)shared {
+    static AriosMenuKeyManager *sharedInst;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sharedInst = [[AriosMenuKeyManager alloc] init];
+    });
+    return sharedInst;
+}
+
+- (ARPassthroughWindow *)overlayWindow {
+    if (_overlayWin) return _overlayWin;
+    ARPassthroughWindow *w = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (sc.activationState == UISceneActivationStateForegroundActive) {
+                w = [[ARPassthroughWindow alloc] initWithWindowScene:sc];
+                break;
+            }
+        }
+    }
+    if (!w) {
+        w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    }
+    w.windowLevel = UIWindowLevelAlert + 120;
+    w.backgroundColor = [UIColor clearColor];
+    w.rootViewController = [UIViewController new];
+    w.rootViewController.view.backgroundColor = [UIColor clearColor];
+    w.hidden = NO;
+    _overlayWin = w;
+    return _overlayWin;
+}
+
+- (void)beginFlow {
+    if (_started) return;
+    _started = YES;
+    _authorized = NO;
+    _externalMenuShown = NO;
+    _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleOrientationChange)
+                                                 name:UIDeviceOrientationDidChangeNotification
+                                               object:nil];
+
+    // Acilista harici mod menulerini ilk saniyelerde gizle
+    ARSetExternalModMenusVisible(NO, _overlayWin);
+    __weak typeof(self) weakSelf = self;
+    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (!strongSelf->_externalMenuShown) {
+            ARSetExternalModMenusVisible(NO, strongSelf->_overlayWin);
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self->_startupHideTimer invalidate];
+        self->_startupHideTimer = nil;
+    });
+
+    // Kisa gecikmeyle ikonu ve direkt key panelini hazirla
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self ensureFloatingIconVisible];
+        [self evaluateSavedAuthOrShowModal];
+    });
+}
+
+- (void)ensureFloatingIconVisible {
+    UIWindow *win = [self overlayWindow];
+    win.hidden = NO;
+    if (_floatingIcon) {
+        if (!_floatingIcon.superview) {
+            [win.rootViewController.view addSubview:_floatingIcon];
+        }
+        _floatingIcon.hidden = NO;
+        _floatingIcon.alpha = 1.0;
+        [win.rootViewController.view bringSubviewToFront:_floatingIcon];
+        return;
+    }
+    CGFloat scale = ARScreenScaleFactor(win.bounds);
+    CGFloat sz = 46.0 * scale;
+    ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
+    icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    __weak typeof(self) weakSelf = self;
+    icon.onTap = ^{
+        [weakSelf handleIconTap];
+    };
+    [win.rootViewController.view addSubview:icon];
+    _floatingIcon = icon;
+}
+
+- (void)evaluateSavedAuthOrShowModal {
+    NSString *savedKey  = ARReadVault(@"auth_key");
+    NSString *savedExp  = ARReadVault(@"auth_exp");
+    NSString *savedUdid = ARReadVault(@"auth_udid");
+    NSString *curUdid   = ARDeviceUUID();
+    NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
+
+    if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && expTs > [[NSDate date] timeIntervalSince1970]) {
+        self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+        [self activateSessionWithWelcome:self->_welcomeText];
+        [self verifyKey:savedKey silent:YES];
+    } else {
+        self->_authorized = NO;
+        [self showAuthModal];
+    }
+}
+
+- (void)handleOrientationChange {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CGRect b = [self overlayWindow].bounds;
+        CGFloat scale = ARScreenScaleFactor(b);
+        if (self->_dimBackdrop) {
+            self->_dimBackdrop.frame = b;
+        }
+        if (self->_topResetGuestBtn) {
+            CGFloat rw = 152.0 * scale;
+            CGFloat rh = 34.0 * scale;
+            self->_topResetGuestBtn.frame = CGRectMake((b.size.width - rw) * 0.5, 16.0, rw, rh);
+        }
+        if (self->_authCard) {
+            BOOL isLandscape = b.size.width > b.size.height;
+            CGFloat w = MIN((isLandscape ? 364.0 : 328.0) * scale, b.size.width - 32.0);
+            CGFloat h = 304.0 * scale;
+            self->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
+        }
+        if (self->_authorized && self->_expiryLbl) {
+            CGFloat lblW = 340.0 * scale;
+            CGFloat lblH = 18.0 * scale;
+            self->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
+        }
+        if (self->_floatingIcon) {
+            CGFloat sz = self->_floatingIcon.bounds.size.width;
+            CGFloat cx = MIN(MAX(self->_floatingIcon.center.x, sz * 0.5 + 8.0), b.size.width - sz * 0.5 - 8.0);
+            CGFloat cy = MIN(MAX(self->_floatingIcon.center.y, sz * 0.5 + 8.0), b.size.height - sz * 0.5 - 8.0);
+            self->_floatingIcon.center = CGPointMake(cx, cy);
+        }
+    });
+}
+
+- (void)activateSessionWithWelcome:(NSString *)msg {
+    _authorized = YES;
+    [_dimBackdrop removeFromSuperview];
+    _dimBackdrop = nil;
+    [self showActiveOverlays];
+    [self showWelcomePopup:msg];
+    [self startWatchdog];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosKeyAuthorizedNotification" object:nil];
+    [self showTopResetGuestButton];
+}
+
+- (void)removeActiveOverlays {
+    [_watchTimer invalidate];
+    _watchTimer = nil;
+    [_liveTimer invalidate];
+    _liveTimer = nil;
+    [_expiryLbl removeFromSuperview];
+    _expiryLbl = nil;
+    [_topResetGuestBtn removeFromSuperview];
+    _topResetGuestBtn = nil;
+}
+
+- (void)showWelcomePopup:(NSString *)msg {
+    if (!_authorized) return;
+    UIWindow *win = [self overlayWindow];
+    CGRect b = win.bounds;
+    CGFloat scale = ARScreenScaleFactor(b);
+
+    NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
+    CGFloat w = MIN(240.0 * scale, b.size.width - 48.0);
+    CGFloat h = 34.0 * scale;
+
+    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0, w, h)];
+    popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.92];
+    popup.layer.cornerRadius = 10.0;
+    popup.layer.borderWidth = 1.2;
+    popup.layer.borderColor = ARNeonBright(0.85).CGColor;
+    popup.alpha = 0.0;
+    popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
+    popup.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    ARApplyNeonPulse(popup.layer, ARNeonPurple(0.8), NO);
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 0.0, w - 20.0, h)];
+    lbl.text = cleanMsg;
+    lbl.textAlignment = NSTextAlignmentCenter;
+    lbl.textColor = [UIColor colorWithRed:0.95 green:0.88 blue:1.0 alpha:0.98];
+    lbl.font = [UIFont systemFontOfSize:12.5 * scale weight:UIFontWeightSemibold];
+    lbl.adjustsFontSizeToFitWidth = YES;
+    lbl.minimumScaleFactor = 0.8;
+    [popup addSubview:lbl];
+
+    [win.rootViewController.view addSubview:popup];
+
+    [UIView animateWithDuration:0.25 animations:^{
+        popup.alpha = 1.0;
+        popup.transform = CGAffineTransformIdentity;
+    }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.30 animations:^{
+            popup.alpha = 0.0;
+            popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
+        } completion:^(BOOL finished) {
+            [popup removeFromSuperview];
+        }];
+    });
+}
+
+- (void)fetchPanelLogo {
+    NSURL *url = [NSURL URLWithString:ARPanelLogoURL()];
+    if (!url) return;
+    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (!data || err) return;
+        UIImage *img = [UIImage imageWithData:data];
+        if (!img) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.logoView) {
+                self.logoView.image = img;
+                self.logoFallbackLbl.hidden = YES;
+            }
+        });
+    }] resume];
+}
+
+- (void)showAuthModal {
+    if (_authCard) {
+        _authCard.hidden = NO;
+        _authCard.alpha = 1.0;
+        [self ensureFloatingIconVisible];
+        return;
+    }
+    _authorized = NO;
+    [self removeActiveOverlays];
+
+    UIWindow *win = [self overlayWindow];
+    win.hidden = NO;
+    CGRect b = win.bounds;
+    CGFloat scale = ARScreenScaleFactor(b);
+
+    if (!_dimBackdrop) {
+        UIView *backdrop = [[UIView alloc] initWithFrame:b];
+        backdrop.backgroundColor = [UIColor colorWithRed:0.03 green:0.02 blue:0.07 alpha:0.45];
+        backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [win.rootViewController.view addSubview:backdrop];
+        _dimBackdrop = backdrop;
+    }
+
+    BOOL isLandscape = b.size.width > b.size.height;
+    CGFloat w = MIN((isLandscape ? 364.0 : 328.0) * scale, b.size.width - 32.0);
+    CGFloat h = 304.0 * scale;
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5,
+                                                          (b.size.height - h) * 0.5,
+                                                          w, h)];
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.96];
+    card.layer.cornerRadius = 16.0;
+    card.layer.borderWidth = 1.6;
+    card.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                           UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    ARApplyNeonPulse(card.layer, ARRedTitleColor(0.90), NO);
+
+    UIView *topNeonBar = [[UIView alloc] initWithFrame:CGRectMake(20, 0, w - 40, 3.0)];
+    topNeonBar.backgroundColor = ARRedTitleColor(1.0);
+    topNeonBar.layer.cornerRadius = 1.5;
+    [card addSubview:topNeonBar];
+
+    CGFloat logoSz = 42.0 * scale;
+    UIView *logoWrap = [[UIView alloc] initWithFrame:CGRectMake((w - logoSz) * 0.5, 12, logoSz, logoSz)];
+    logoWrap.layer.cornerRadius = logoSz * 0.5;
+    logoWrap.layer.borderWidth = 1.4;
+    logoWrap.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+    logoWrap.backgroundColor = [UIColor colorWithRed:0.16 green:0.05 blue:0.10 alpha:0.95];
+    logoWrap.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
+    logoWrap.layer.shadowRadius = 8.0;
+    logoWrap.layer.shadowOpacity = 0.85;
+    logoWrap.layer.shadowOffset = CGSizeZero;
+
+    UIImageView *lImg = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, logoSz - 4, logoSz - 4)];
+    lImg.layer.cornerRadius = (logoSz - 4) * 0.5;
+    lImg.clipsToBounds = YES;
+    lImg.contentMode = UIViewContentModeScaleAspectFill;
+    [logoWrap addSubview:lImg];
+    _logoView = lImg;
+
+    UILabel *lFb = [[UILabel alloc] initWithFrame:logoWrap.bounds];
+    lFb.text = @"AR";
+    lFb.textAlignment = NSTextAlignmentCenter;
+    lFb.textColor = ARRedTitleColor(1.0);
+    lFb.font = [UIFont monospacedSystemFontOfSize:13.5 * scale weight:UIFontWeightBlack];
+    [logoWrap addSubview:lFb];
+    _logoFallbackLbl = lFb;
+
+    [card addSubview:logoWrap];
+    [self fetchPanelLogo];
+
+    CGFloat yCursor = 12 + logoSz + 6;
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
+    title.text = @"AR IOS";
+    title.textColor = ARRedTitleColor(1.0);
+    title.font = [UIFont monospacedSystemFontOfSize:16.0 * scale weight:UIFontWeightBlack];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.layer.shadowColor = ARRedTitleColor(0.95).CGColor;
+    title.layer.shadowRadius = 7.0;
+    title.layer.shadowOpacity = 0.85;
+    title.layer.shadowOffset = CGSizeZero;
+    [card addSubview:title];
+
+    yCursor += 22 * scale;
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
+    sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
+    sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
+    sub.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightMedium];
+    sub.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:sub];
+
+    yCursor += 22 * scale;
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, 40 * scale)];
+    tf.placeholder = ARText(@"Key...", @"Key girin...");
+    tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
+                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.8]}];
+    tf.backgroundColor = [UIColor colorWithRed:0.13 green:0.08 blue:0.24 alpha:0.95];
+    tf.layer.cornerRadius = 9.0;
+    tf.layer.borderWidth = 1.1;
+    tf.layer.borderColor = ARNeonPurple(0.7).CGColor;
+    tf.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightMedium];
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.secureTextEntry = YES;
+    tf.returnKeyType = UIReturnKeyDone;
+    tf.delegate = self;
+
+    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 66, 40 * scale)];
+
+    UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    pasteBtn.frame = CGRectMake(2, 5, 30, 30);
+    pasteBtn.tintColor = ARNeonBright(0.98);
+    [pasteBtn setImage:ARSysIcon(@"doc.on.clipboard", @"📋") forState:UIControlStateNormal];
+    [pasteBtn addTarget:self action:@selector(pasteKey) forControlEvents:UIControlEventTouchUpInside];
+    [rightBox addSubview:pasteBtn];
+
+    UIButton *eyeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    eyeBtn.frame = CGRectMake(34, 5, 30, 30);
+    eyeBtn.tintColor = [UIColor colorWithRed:0.82 green:0.62 blue:1.0 alpha:0.95];
+    [eyeBtn setImage:ARSysIcon(@"eye", @"👁") forState:UIControlStateNormal];
+    [eyeBtn addTarget:self action:@selector(toggleKeyVisibility) forControlEvents:UIControlEventTouchUpInside];
+    [rightBox addSubview:eyeBtn];
+    _eyeBtn = eyeBtn;
+
+    tf.rightView = rightBox;
+    tf.rightViewMode = UITextFieldViewModeAlways;
+
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 40 * scale)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
+
+    [card addSubview:tf];
+    _keyInput = tf;
+
+    yCursor += 48 * scale;
+    UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    loginBtn.frame = CGRectMake(18, yCursor, w - 36, 38 * scale);
+    loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.94];
+    loginBtn.layer.cornerRadius = 9.0;
+    loginBtn.layer.borderWidth = 1.2;
+    loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
+    [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
+    [loginBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 * scale weight:UIFontWeightBold];
+    [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:loginBtn];
+
+    // Giris Yap ile Telegram butonu arasinda belirgin bosluk birak
+    yCursor += (38 * scale) + 16.0;
+    CGFloat tgW = MIN(168.0 * scale, w - 56.0);
+    UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
+    tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.92];
+    tgBtn.layer.cornerRadius = 8.0;
+    tgBtn.layer.borderWidth = 1.0;
+    tgBtn.layer.borderColor = ARNeonPurple(0.75).CGColor;
+    [tgBtn setImage:[ARTelegramBadgeIcon() imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forState:UIControlStateNormal];
+    [tgBtn setTitle:@" Telegram" forState:UIControlStateNormal];
+    [tgBtn setTitleColor:[UIColor colorWithRed:0.90 green:0.80 blue:1.0 alpha:0.96] forState:UIControlStateNormal];
+    tgBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 * scale weight:UIFontWeightSemibold];
+    [tgBtn addTarget:self action:@selector(openSupport) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:tgBtn];
+
+    yCursor += 34 * scale;
+    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, MAX(18.0, h - yCursor - 4))];
+    st.text = @"";
+    st.numberOfLines = 2;
+    st.textAlignment = NSTextAlignmentCenter;
+    st.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightSemibold];
+    st.textColor = [UIColor clearColor];
+    [card addSubview:st];
+    _statusLbl = st;
+
+    card.alpha = 1.0;
+    [win.rootViewController.view addSubview:card];
+    _authCard = card;
+    [self ensureFloatingIconVisible];
+}
+
+- (void)setStatusMessage:(NSString *)msg color:(UIColor *)color {
+    if (!_statusLbl) return;
+    _statusLbl.textColor = color ?: [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
+    _statusLbl.text = msg ?: @"";
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    [self onLoginTap];
+    return YES;
+}
+
+- (void)toggleKeyVisibility {
+    if (!_keyInput) return;
+    NSString *current = _keyInput.text ?: @"";
+    BOOL nextHidden = !_keyInput.isSecureTextEntry;
+    _keyInput.secureTextEntry = nextHidden;
+    _keyInput.text = current;
+    if (_eyeBtn) {
+        [_eyeBtn setImage:ARSysIcon(nextHidden ? @"eye" : @"eye.slash", nextHidden ? @"👁" : @"🙈") forState:UIControlStateNormal];
+    }
+}
+
+- (void)openSupport {
+    NSURL *appUrl = [NSURL URLWithString:ARTgAppURL()];
+    NSURL *webUrl = [NSURL URLWithString:ARTgWebURL()];
+    UIApplication *app = [UIApplication sharedApplication];
+    if (appUrl && [app canOpenURL:appUrl]) {
+        [app openURL:appUrl options:@{} completionHandler:nil];
+    } else if (webUrl) {
+        [app openURL:webUrl options:@{} completionHandler:nil];
+    }
+}
+
+- (void)pasteKey {
+    NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
+    _keyInput.text = [clip stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+- (void)onLoginTap {
+    [_keyInput resignFirstResponder];
+    NSString *rawKey = [_keyInput.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (rawKey.length == 0) {
+        [self setStatusMessage:ARText(@"Key Not Active", @"Key Girilmedi")
+                         color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+        return;
+    }
+    [self verifyKey:rawKey silent:NO];
+}
+
+- (void)verifyKey:(NSString *)key silent:(BOOL)silent {
+    if (ARHasProxyEnabled()) {
+        if (!silent) {
+            [self setStatusMessage:ARText(@"Connection Blocked", @"Bağlantı Engellendi")
+                             color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+        }
+        return;
+    }
+
+    if (!silent) {
+        [self setStatusMessage:ARText(@"Checking key...", @"Key doğrulanıyor...")
+                         color:[UIColor colorWithRed:0.86 green:0.75 blue:1.0 alpha:0.95]];
+    }
+
+    NSString *base = AREndpointBaseURL();
+    if (base.length == 0) return;
+
+    NSString *udid = ARDeviceUUID();
+    NSString *encKey  = [key stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: key;
+    NSString *encUdid = [udid stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: udid;
+    NSString *fullURL = [NSString stringWithFormat:@"%@%@&udid=%@&device_id=%@&format=json", base, encKey, encUdid, encUdid];
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:fullURL]];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 12.0;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+
+    NSDictionary *body = @{
+        @"key": key,
+        @"device_id": udid,
+        @"udid": udid,
+        @"format": @"json",
+        @"platform": @"iOS"
+    };
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (err || !data) {
+                NSString *savedKey  = ARReadVault(@"auth_key");
+                NSString *savedExp  = ARReadVault(@"auth_exp");
+                NSString *savedUdid = ARReadVault(@"auth_udid");
+                NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
+                if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && expTs > [[NSDate date] timeIntervalSince1970]) {
+                    self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                    if (!silent) {
+                        [self->_authCard removeFromSuperview];
+                        self->_authCard = nil;
+                        [self activateSessionWithWelcome:self->_welcomeText];
+                    }
+                    return;
+                }
+                if (!silent) {
+                    [self setStatusMessage:ARText(@"Server connection failed", @"Sunucuya bağlanılamadı")
+                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+                }
+                return;
+            }
+
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![json isKindOfClass:[NSDictionary class]]) {
+                if (!silent) {
+                    [self setStatusMessage:ARText(@"Invalid server response", @"Geçersiz sunucu yanıtı")
+                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+                }
+                return;
+            }
+
+            BOOL valid = [json[@"valid"] respondsToSelector:@selector(boolValue)] ? [json[@"valid"] boolValue] : NO;
+            id rawCode   = json[@"code"];
+            id rawStatus = json[@"status"];
+            id msgTr     = json[@"message_tr"];
+            id msgEn     = json[@"message_en"];
+
+            NSString *code   = [rawCode isKindOfClass:[NSString class]] ? [((NSString *)rawCode) lowercaseString] : @"";
+            NSString *status = [rawStatus isKindOfClass:[NSString class]] ? [((NSString *)rawStatus) lowercaseString] : @"";
+            NSString *srvMsgTr = ([msgTr isKindOfClass:[NSString class]] && [((NSString *)msgTr) length] > 0) ? (NSString *)msgTr : @"";
+            NSString *srvMsgEn = ([msgEn isKindOfClass:[NSString class]] && [((NSString *)msgEn) length] > 0) ? (NSString *)msgEn : @"";
+            NSString *serverDisplayMsg = ARIsTurkish()
+                ? (srvMsgTr.length > 0 ? srvMsgTr : srvMsgEn)
+                : (srvMsgEn.length > 0 ? srvMsgEn : srvMsgTr);
+
+            if (valid || [code isEqualToString:@"ok"] || [status isEqualToString:@"onaylandı"] || [status isEqualToString:@"valid"] || [status isEqualToString:@"active"]) {
+                NSTimeInterval expTs = [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)] ? [json[@"expires_ts"] doubleValue] : 0;
+                if (expTs <= 0 && [json[@"expires_at"] respondsToSelector:@selector(doubleValue)]) {
+                    expTs = [json[@"expires_at"] doubleValue];
+                }
+                if (expTs <= 0 && [json[@"expires_at"] isKindOfClass:[NSString class]]) {
+                    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+                    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+                    df.timeZone = ARIstanbulTimeZone();
+                    NSDate *d = [df dateFromString:(NSString *)json[@"expires_at"]];
+                    if (d) expTs = [d timeIntervalSince1970];
+                }
+                if (expTs <= 0) {
+                    expTs = [[NSDate date] dateByAddingTimeInterval:86400].timeIntervalSince1970;
+                }
+
+                NSString *cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
+                if (serverDisplayMsg.length > 0) {
+                    NSRange bulletRange = [serverDisplayMsg rangeOfString:@"•"];
+                    cleanWelcome = (bulletRange.location != NSNotFound)
+                        ? [[serverDisplayMsg substringToIndex:bulletRange.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
+                        : serverDisplayMsg;
+                }
+                if (cleanWelcome.length == 0) cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
+
+                self->_welcomeText = cleanWelcome;
+                self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                ARWriteVault(@"auth_key", key);
+                ARWriteVault(@"auth_udid", udid);
+                ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
+                if ([json[@"signature"] isKindOfClass:[NSString class]]) {
+                    ARWriteVault(@"auth_sig", (NSString *)json[@"signature"]);
+                }
+
+                if (silent) return;
+
+                [self setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
+
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [self->_authCard removeFromSuperview];
+                    self->_authCard = nil;
+                    [self activateSessionWithWelcome:cleanWelcome];
+                });
+            } else {
+                ARClearSessionVault();
+                NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
+                if ([code isEqualToString:@"expired"] || [status containsString:@"süresi"]) {
+                    fallbackMsg = ARText(@"Key Expired", @"Key Süresi Doldu");
+                } else if ([code isEqualToString:@"banned"]) {
+                    fallbackMsg = ARText(@"Key Banned", @"Key Banlandı");
+                } else if ([code isEqualToString:@"device_limit_reached"]) {
+                    fallbackMsg = ARText(@"Device Limit Reached", @"Cihaz Limiti Doldu");
+                }
+                NSString *finalMsg = serverDisplayMsg.length > 0 ? serverDisplayMsg : fallbackMsg;
+                UIColor *msgColor = ([code isEqualToString:@"expired"] || [status containsString:@"süresi"])
+                    ? [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0]
+                    : [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
+
+                if (silent) {
+                    [self showAuthModal];
+                    [self setStatusMessage:finalMsg color:msgColor];
+                    return;
+                }
+
+                [self setStatusMessage:finalMsg color:msgColor];
+            }
+        });
+    }] resume];
+}
+
+- (void)showActiveOverlays {
+    if (!_authorized) return;
+    UIWindow *win = [self overlayWindow];
+    win.hidden = NO;
+    CGRect b = win.bounds;
+    CGFloat scale = ARScreenScaleFactor(b);
+
+    CGFloat lblW = 340.0 * scale;
+    CGFloat lblH = 18.0 * scale;
+    CGFloat lblY = b.size.height - lblH - 10.0;
+
+    if (!_expiryLbl) {
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, lblY, lblW, lblH)];
+        lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
+        lbl.textColor = [UIColor colorWithRed:0.92 green:0.86 blue:1.0 alpha:0.95];
+        lbl.layer.shadowColor = ARNeonPurple(0.9).CGColor;
+        lbl.layer.shadowOffset = CGSizeZero;
+        lbl.layer.shadowRadius = 4.0;
+        lbl.layer.shadowOpacity = 0.85;
+        lbl.adjustsFontSizeToFitWidth = YES;
+        lbl.minimumScaleFactor = 0.75;
+        lbl.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleRightMargin;
+        [win.rootViewController.view addSubview:lbl];
+        _expiryLbl = lbl;
+    }
+
+    [self ensureFloatingIconVisible];
+    [self refreshExpiryText];
+    [self startLiveClock];
+}
+
+- (void)startLiveClock {
+    [_liveTimer invalidate];
+    _liveTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                               target:self
+                                             selector:@selector(refreshExpiryText)
+                                             userInfo:nil
+                                              repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_liveTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)refreshExpiryText {
+    if (!_expiryLbl || !_authorized) return;
+    if (!_expiresAt) {
+        _expiryLbl.text = @"Key Expiration Date: -";
+        return;
+    }
+
+    NSTimeInterval rem = [_expiresAt timeIntervalSinceNow];
+    if (rem <= 0) {
+        _expiryLbl.text = @"Key Expiration Date: 00.00.0000 00:00:00";
+        return;
+    }
+
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"dd.MM.yyyy HH:mm:ss";
+    fmt.timeZone = ARIstanbulTimeZone();
+    NSString *dtStr = [fmt stringFromDate:_expiresAt];
+
+    _expiryLbl.text = [NSString stringWithFormat:@"Key Expiration Date: %@", dtStr];
+}
+
+- (void)startWatchdog {
+    [_watchTimer invalidate];
+    _tickCounter = 0;
+    _watchTimer = [NSTimer scheduledTimerWithTimeInterval:5.0
+                                                 target:self
+                                               selector:@selector(onWatchTick)
+                                               userInfo:nil
+                                                repeats:YES];
+}
+
+- (void)onWatchTick {
+    _tickCounter++;
+    if (ARIsDebuggerAttached() || !_expiresAt || [[NSDate date] compare:_expiresAt] != NSOrderedAscending) {
+        ARClearSessionVault();
+        [self removeActiveOverlays];
+        exit(0);
+    }
+    if (_tickCounter % 12 == 0) {
+        NSString *savedKey = ARReadVault(@"auth_key");
+        if (savedKey.length > 0) {
+            [self verifyKey:savedKey silent:YES];
+        }
+    }
+}
+
+- (void)showTopResetGuestButton {
+    if (!_authorized) return;
+    UIWindow *win = [self overlayWindow];
+    CGRect b = win.bounds;
+    CGFloat scale = ARScreenScaleFactor(b);
+
+    if (_topResetGuestBtn) {
+        [_topResetGuestBtn removeFromSuperview];
+        _topResetGuestBtn = nil;
+    }
+
+    CGFloat rw = 152.0 * scale;
+    CGFloat rh = 34.0 * scale;
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.frame = CGRectMake((b.size.width - rw) * 0.5, 16.0, rw, rh);
+    btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.06 blue:0.24 alpha:0.95];
+    btn.layer.cornerRadius = 10.0;
+    btn.layer.borderWidth = 1.4;
+    btn.layer.borderColor = ARNeonBright(0.95).CGColor;
+    [btn setTitle:@"Reset Guest" forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightBold];
+    btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    ARApplyNeonPulse(btn.layer, ARNeonPurple(0.9), NO);
+    [btn addTarget:self action:@selector(onResetGuestTap) forControlEvents:UIControlEventTouchUpInside];
+
+    [win.rootViewController.view addSubview:btn];
+    _topResetGuestBtn = btn;
+}
+
+- (void)onResetGuestTap {
+    if (!_authorized) return;
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"guest_session_id"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosResetGuestNotification" object:nil];
+    [self showWelcomePopup:ARText(@"Guest session reset", @"Misafir oturumu sıfırlandı")];
+}
+
+- (void)handleIconTap {
+    [self ensureFloatingIconVisible];
+    if (!_authorized) {
+        [self showAuthModal];
+        return;
+    }
+
+    [_startupHideTimer invalidate];
+    _startupHideTimer = nil;
+
+    [self showTopResetGuestButton];
+    BOOL shown = _externalMenuShown;
+    ARToggleExternalModMenuSafe(_overlayWin, &shown);
+    _externalMenuShown = shown;
+}
+
+- (void)dealloc {
+    [_startupHideTimer invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+@end
+
+__attribute__((constructor))
+static void AriosEntry(void) {
+    [[AriosMenuKeyManager shared] beginFlow];
+}
