@@ -96,7 +96,7 @@ static UIColor *ARNeonBright(CGFloat alpha) {
 }
 
 static UIColor *ARRedTitleColor(CGFloat alpha) {
-    return [UIColor colorWithRed:1.0 green:0.18 blue:0.24 alpha:alpha];
+    return [UIColor colorWithRed:1.0 green:0.16 blue:0.22 alpha:alpha];
 }
 
 static NSTimeZone *ARIstanbulTimeZone(void) {
@@ -169,17 +169,39 @@ static void ARWriteVault(NSString *key, NSString *val) {
     SecItemAdd((__bridge CFDictionaryRef)addQ, NULL);
 }
 
-static void ARClearSessionVault(void) {
+static void ARDeleteVaultKey(NSString *key) {
     NSString *srv = ARVaultService();
-    if (srv.length == 0) return;
+    if (srv.length == 0 || key.length == 0) return;
+    NSDictionary *delQ = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: srv,
+        (__bridge id)kSecAttrAccount: ARHash5(key)
+    };
+    SecItemDelete((__bridge CFDictionaryRef)delQ);
+}
+
+static void ARClearSessionVault(void) {
     for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
-        NSDictionary *delQ = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecAttrService: srv,
-            (__bridge id)kSecAttrAccount: ARHash5(k)
-        };
-        SecItemDelete((__bridge CFDictionaryRef)delQ);
+        ARDeleteVaultKey(k);
     }
+}
+
+// Sadece misafir oturum anahtarlarini temizle; oyun verilerine dokunma
+static void ARResetGuestSessionOnly(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSArray<NSString *> *guestKeys = @[
+        @"guest_session_id",
+        @"guest_token",
+        @"guest_uid",
+        @"guest_account_id",
+        @"last_guest_login",
+        @"ar_guest_id"
+    ];
+    for (NSString *gk in guestKeys) {
+        [ud removeObjectForKey:gk];
+        ARDeleteVaultKey(gk);
+    }
+    [ud synchronize];
 }
 
 static NSString *ARDeviceUUID(void) {
@@ -246,13 +268,74 @@ static void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, BOOL flicker) {
     [layer addAnimation:glowAnim forKey:@"arNeonPulse"];
 }
 
+// iPad'de buyuk, iPhone'da orantili boyutlandirma
 static CGFloat ARScreenScaleFactor(CGRect bounds) {
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat minSide = MIN(bounds.size.width, bounds.size.height);
     if (isPad) {
-        return MIN(1.35, MAX(1.0, minSide / 768.0));
+        return MIN(1.55, MAX(1.25, minSide / 640.0));
     }
-    return MIN(1.10, MAX(0.88, minSide / 390.0));
+    return MIN(1.06, MAX(0.90, minSide / 390.0));
+}
+
+// Cam kirilma (shard) efekti
+static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor *tintColor, NSInteger shardCount) {
+    if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
+
+    UIView *flash = [[UIView alloc] initWithFrame:hostView.bounds];
+    flash.backgroundColor = [tintColor colorWithAlphaComponent:0.14];
+    flash.userInteractionEnabled = NO;
+    [hostView addSubview:flash];
+
+    [UIView animateWithDuration:0.18 animations:^{
+        flash.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [flash removeFromSuperview];
+    }];
+
+    NSInteger count = MAX(8, MIN(shardCount, 24));
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat sw = 12.0 + (arc4random_uniform(16));
+        CGFloat sh = 14.0 + (arc4random_uniform(18));
+        UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(origin.x - sw * 0.5, origin.y - sh * 0.5, sw, sh)];
+        shard.backgroundColor = [tintColor colorWithAlphaComponent:0.26];
+        shard.layer.borderWidth = 1.0;
+        shard.layer.borderColor = [tintColor colorWithAlphaComponent:0.92].CGColor;
+        shard.userInteractionEnabled = NO;
+
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        UIBezierPath *tri = [UIBezierPath bezierPath];
+        CGFloat p1x = (arc4random_uniform(100)) / 100.0 * sw;
+        CGFloat p2x = (arc4random_uniform(100)) / 100.0 * sw;
+        CGFloat p2y = (0.45 + (arc4random_uniform(55)) / 100.0) * sh;
+        CGFloat p3x = (arc4random_uniform(100)) / 100.0 * sw;
+        CGFloat p3y = (0.55 + (arc4random_uniform(45)) / 100.0) * sh;
+        [tri moveToPoint:CGPointMake(p1x, 0.0)];
+        [tri addLineToPoint:CGPointMake(p2x, p2y)];
+        [tri addLineToPoint:CGPointMake(p3x, p3y)];
+        [tri closePath];
+        mask.path = tri.CGPath;
+        shard.layer.mask = mask;
+
+        [hostView addSubview:shard];
+
+        CGFloat angle = ((CGFloat)i / (CGFloat)count) * (M_PI * 2.0) + (((CGFloat)arc4random_uniform(20) - 10.0) * 0.02);
+        CGFloat dist = 55.0 + (arc4random_uniform(95));
+        CGFloat dx = cos(angle) * dist;
+        CGFloat dy = sin(angle) * dist + 28.0;
+        CGFloat rot = ((CGFloat)arc4random_uniform(180) - 90.0) * (M_PI / 180.0);
+
+        [UIView animateWithDuration:0.46
+                              delay:0.0
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            shard.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation(rot),
+                                                    CGAffineTransformMakeTranslation(dx, dy));
+            shard.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            [shard removeFromSuperview];
+        }];
+    }
 }
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
@@ -280,7 +363,8 @@ static BOOL ARIsExternalModWindowOrView(NSString *name) {
     NSArray<NSString *> *tokens = @[
         @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
         @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
-        @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu"
+        @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu",
+        @"ARVIPP", @"AR_VIPP", @"VIPP"
     ];
     for (NSString *t in tokens) {
         if ([name containsString:t]) return YES;
@@ -295,7 +379,7 @@ static BOOL ARIsProtectedOwnView(UIView *view, UIWindow *protectedWindow) {
     return NO;
 }
 
-// MeemoApp harici menulerini gizle veya ikon tiklandiginda kontrollu sekilde ac/kapat
+// Acilista ve kapali durumda harici menuleri gizle; acildiginda goster
 static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow) {
     for (UIWindow *w in ARAllAppWindows()) {
         if (w == protectedWindow) continue;
@@ -326,13 +410,11 @@ static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow
     }
 }
 
-static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuShownState) {
-    BOOL nextVisible = !(*menuShownState);
-    *menuShownState = nextVisible;
-    ARSetExternalModMenusVisible(nextVisible, protectedWindow);
+static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow) {
+    ARSetExternalModMenusVisible(visible, protectedWindow);
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    NSString *noteName = nextVisible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
+    NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
     [nc postNotificationName:noteName object:nil];
 
     for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu"]) {
@@ -342,7 +424,7 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
             SEL fs = NSSelectorFromString(factorySel);
             if ([cls respondsToSelector:fs]) {
                 id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
-                SEL targetSel = NSSelectorFromString(nextVisible ? @"show" : @"hide");
+                SEL targetSel = NSSelectorFromString(visible ? @"show" : @"hide");
                 if (inst && [inst respondsToSelector:targetSel]) {
                     ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
                 }
@@ -379,9 +461,9 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
         self.layer.cornerRadius = frame.size.width * 0.5;
         self.layer.masksToBounds = NO;
         self.layer.borderWidth = 1.6;
-        self.layer.borderColor = ARNeonPurple(0.95).CGColor;
-        self.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.13 alpha:0.92];
-        ARApplyNeonPulse(self.layer, ARNeonPurple(0.95), NO);
+        self.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+        self.backgroundColor = [UIColor colorWithRed:0.08 green:0.04 blue:0.14 alpha:0.94];
+        ARApplyNeonPulse(self.layer, ARRedTitleColor(0.90), NO);
 
         UIView *clipHolder = [[UIView alloc] initWithFrame:self.bounds];
         clipHolder.layer.cornerRadius = frame.size.width * 0.5;
@@ -396,14 +478,17 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
         _fallbackLbl = [[UILabel alloc] initWithFrame:clipHolder.bounds];
         _fallbackLbl.text = @"AR";
         _fallbackLbl.textAlignment = NSTextAlignmentCenter;
-        _fallbackLbl.textColor = ARNeonBright(0.98);
-        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightBold];
+        _fallbackLbl.textColor = ARRedTitleColor(1.0);
+        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightBlack];
         [clipHolder addSubview:_fallbackLbl];
 
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         [self addGestureRecognizer:pan];
 
+        // Tek dokunusla aninda tetikle (delay yok)
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
+        tap.numberOfTapsRequired = 1;
+        tap.cancelsTouchesInView = NO;
         [self addGestureRecognizer:tap];
 
         [self fetchIcon];
@@ -454,7 +539,7 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     [pan setTranslation:CGPointZero inView:parent];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.didDrag = NO;
         });
     }
@@ -482,12 +567,14 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
 @property (nonatomic, strong) NSTimer *watchTimer;
 @property (nonatomic, strong) NSTimer *liveTimer;
 @property (nonatomic, strong) NSTimer *startupHideTimer;
+@property (nonatomic, strong) NSTimer *guestExitTimer;
 @property (nonatomic, strong) NSDate *expiresAt;
 @property (nonatomic, copy) NSString *welcomeText;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL authorized;
-@property (nonatomic, assign) BOOL externalMenuShown;
+@property (nonatomic, assign) BOOL menuOpen;
 @property (nonatomic, assign) NSInteger tickCounter;
+@property (nonatomic, assign) NSInteger guestExitSecondsLeft;
 @end
 
 @implementation AriosMenuKeyManager
@@ -528,7 +615,7 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     if (_started) return;
     _started = YES;
     _authorized = NO;
-    _externalMenuShown = NO;
+    _menuOpen = NO;
     _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -536,25 +623,24 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
 
-    // Acilista harici mod menulerini ilk saniyelerde gizle
+    // Acilista harici mod menulerinin otomatik gelmesini engelle
     ARSetExternalModMenusVisible(NO, _overlayWin);
     __weak typeof(self) weakSelf = self;
-    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer *timer) {
+    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
-        if (!strongSelf->_externalMenuShown) {
+        if (!strongSelf->_menuOpen) {
             ARSetExternalModMenusVisible(NO, strongSelf->_overlayWin);
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self->_startupHideTimer invalidate];
         self->_startupHideTimer = nil;
     });
 
-    // Kisa gecikmeyle ikonu ve direkt key panelini hazirla
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self ensureFloatingIconVisible];
         [self evaluateSavedAuthOrShowModal];
     });
@@ -601,26 +687,30 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     }
 }
 
+- (void)layoutResetGuestButtonInBounds:(CGRect)b scale:(CGFloat)scale {
+    if (!self->_topResetGuestBtn) return;
+    CGFloat rw = 160.0 * scale;
+    CGFloat rh = 34.0 * scale;
+    CGFloat topInset = MAX(14.0, b.size.height * 0.025);
+    self->_topResetGuestBtn.frame = CGRectMake((b.size.width - rw) * 0.5, topInset, rw, rh);
+}
+
 - (void)handleOrientationChange {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CGRect b = [self overlayWindow].bounds;
         CGFloat scale = ARScreenScaleFactor(b);
         if (self->_dimBackdrop) {
             self->_dimBackdrop.frame = b;
         }
-        if (self->_topResetGuestBtn) {
-            CGFloat rw = 152.0 * scale;
-            CGFloat rh = 34.0 * scale;
-            self->_topResetGuestBtn.frame = CGRectMake((b.size.width - rw) * 0.5, 16.0, rw, rh);
-        }
+        [self layoutResetGuestButtonInBounds:b scale:scale];
         if (self->_authCard) {
             BOOL isLandscape = b.size.width > b.size.height;
-            CGFloat w = MIN((isLandscape ? 364.0 : 328.0) * scale, b.size.width - 32.0);
-            CGFloat h = 304.0 * scale;
+            CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
+            CGFloat h = 308.0 * scale;
             self->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
         }
         if (self->_authorized && self->_expiryLbl) {
-            CGFloat lblW = 340.0 * scale;
+            CGFloat lblW = 350.0 * scale;
             CGFloat lblH = 18.0 * scale;
             self->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
         }
@@ -635,13 +725,15 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
 
 - (void)activateSessionWithWelcome:(NSString *)msg {
     _authorized = YES;
+    _menuOpen = NO;
+    ARApplyExternalModMenuState(NO, _overlayWin);
+
     [_dimBackdrop removeFromSuperview];
     _dimBackdrop = nil;
     [self showActiveOverlays];
     [self showWelcomePopup:msg];
     [self startWatchdog];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosKeyAuthorizedNotification" object:nil];
-    [self showTopResetGuestButton];
 }
 
 - (void)removeActiveOverlays {
@@ -649,6 +741,8 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     _watchTimer = nil;
     [_liveTimer invalidate];
     _liveTimer = nil;
+    [_guestExitTimer invalidate];
+    _guestExitTimer = nil;
     [_expiryLbl removeFromSuperview];
     _expiryLbl = nil;
     [_topResetGuestBtn removeFromSuperview];
@@ -662,23 +756,23 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     CGFloat scale = ARScreenScaleFactor(b);
 
     NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
-    CGFloat w = MIN(240.0 * scale, b.size.width - 48.0);
+    CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
 
-    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0, w, h)];
+    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0 * scale, w, h)];
     popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.92];
     popup.layer.cornerRadius = 10.0;
     popup.layer.borderWidth = 1.2;
-    popup.layer.borderColor = ARNeonBright(0.85).CGColor;
+    popup.layer.borderColor = ARRedTitleColor(0.90).CGColor;
     popup.alpha = 0.0;
     popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
     popup.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    ARApplyNeonPulse(popup.layer, ARNeonPurple(0.8), NO);
+    ARApplyNeonPulse(popup.layer, ARRedTitleColor(0.85), NO);
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 0.0, w - 20.0, h)];
     lbl.text = cleanMsg;
     lbl.textAlignment = NSTextAlignmentCenter;
-    lbl.textColor = [UIColor colorWithRed:0.95 green:0.88 blue:1.0 alpha:0.98];
+    lbl.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:1.0 alpha:0.98];
     lbl.font = [UIFont systemFontOfSize:12.5 * scale weight:UIFontWeightSemibold];
     lbl.adjustsFontSizeToFitWidth = YES;
     lbl.minimumScaleFactor = 0.8;
@@ -686,13 +780,13 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
 
     [win.rootViewController.view addSubview:popup];
 
-    [UIView animateWithDuration:0.25 animations:^{
+    [UIView animateWithDuration:0.22 animations:^{
         popup.alpha = 1.0;
         popup.transform = CGAffineTransformIdentity;
     }];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:0.30 animations:^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.28 animations:^{
             popup.alpha = 0.0;
             popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
         } completion:^(BOOL finished) {
@@ -742,8 +836,8 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     }
 
     BOOL isLandscape = b.size.width > b.size.height;
-    CGFloat w = MIN((isLandscape ? 364.0 : 328.0) * scale, b.size.width - 32.0);
-    CGFloat h = 304.0 * scale;
+    CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
+    CGFloat h = 308.0 * scale;
 
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5,
                                                           (b.size.height - h) * 0.5,
@@ -794,11 +888,11 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
     title.text = @"AR IOS";
     title.textColor = ARRedTitleColor(1.0);
-    title.font = [UIFont monospacedSystemFontOfSize:16.0 * scale weight:UIFontWeightBlack];
+    title.font = [UIFont monospacedSystemFontOfSize:16.5 * scale weight:UIFontWeightBlack];
     title.textAlignment = NSTextAlignmentCenter;
-    title.layer.shadowColor = ARRedTitleColor(0.95).CGColor;
-    title.layer.shadowRadius = 7.0;
-    title.layer.shadowOpacity = 0.85;
+    title.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
+    title.layer.shadowRadius = 8.0;
+    title.layer.shadowOpacity = 0.90;
     title.layer.shadowOffset = CGSizeZero;
     [card addSubview:title];
 
@@ -866,7 +960,6 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:loginBtn];
 
-    // Giris Yap ile Telegram butonu arasinda belirgin bosluk birak
     yCursor += (38 * scale) + 16.0;
     CGFloat tgW = MIN(168.0 * scale, w - 56.0);
     UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -895,6 +988,7 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     card.alpha = 1.0;
     [win.rootViewController.view addSubview:card];
     _authCard = card;
+    ARSpawnGlassShatterInView(win.rootViewController.view, card.center, ARRedTitleColor(1.0), 14);
     [self ensureFloatingIconVisible];
 }
 
@@ -1070,8 +1164,10 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
                 [self setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
 
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    CGPoint pt = self->_authCard.center;
                     [self->_authCard removeFromSuperview];
                     self->_authCard = nil;
+                    ARSpawnGlassShatterInView(self->_overlayWin.rootViewController.view, pt, ARRedTitleColor(1.0), 16);
                     [self activateSessionWithWelcome:cleanWelcome];
                 });
             } else {
@@ -1108,7 +1204,7 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
-    CGFloat lblW = 340.0 * scale;
+    CGFloat lblW = 350.0 * scale;
     CGFloat lblH = 18.0 * scale;
     CGFloat lblY = b.size.height - lblH - 10.0;
 
@@ -1188,44 +1284,85 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     }
 }
 
-- (void)showTopResetGuestButton {
-    if (!_authorized) return;
+- (void)setTopResetGuestVisible:(BOOL)visible {
     UIWindow *win = [self overlayWindow];
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
-    if (_topResetGuestBtn) {
-        [_topResetGuestBtn removeFromSuperview];
-        _topResetGuestBtn = nil;
+    if (!visible) {
+        if (_topResetGuestBtn) {
+            [_topResetGuestBtn removeFromSuperview];
+            _topResetGuestBtn = nil;
+        }
+        return;
     }
 
-    CGFloat rw = 152.0 * scale;
-    CGFloat rh = 34.0 * scale;
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.frame = CGRectMake((b.size.width - rw) * 0.5, 16.0, rw, rh);
-    btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.06 blue:0.24 alpha:0.95];
-    btn.layer.cornerRadius = 10.0;
-    btn.layer.borderWidth = 1.4;
-    btn.layer.borderColor = ARNeonBright(0.95).CGColor;
-    [btn setTitle:@"Reset Guest" forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightBold];
-    btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    ARApplyNeonPulse(btn.layer, ARNeonPurple(0.9), NO);
-    [btn addTarget:self action:@selector(onResetGuestTap) forControlEvents:UIControlEventTouchUpInside];
+    if (!_topResetGuestBtn) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.backgroundColor = [UIColor colorWithRed:0.14 green:0.05 blue:0.16 alpha:0.96];
+        btn.layer.cornerRadius = 10.0 * scale;
+        btn.layer.borderWidth = 1.4;
+        btn.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+        [btn setTitle:@"Reset Guest" forState:UIControlStateNormal];
+        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightBold];
+        btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+        ARApplyNeonPulse(btn.layer, ARRedTitleColor(0.90), NO);
+        [btn addTarget:self action:@selector(onResetGuestTap) forControlEvents:UIControlEventTouchUpInside];
+        [win.rootViewController.view addSubview:btn];
+        _topResetGuestBtn = btn;
+    }
 
-    [win.rootViewController.view addSubview:btn];
-    _topResetGuestBtn = btn;
+    [self layoutResetGuestButtonInBounds:b scale:scale];
+    _topResetGuestBtn.hidden = NO;
+    _topResetGuestBtn.alpha = 1.0;
+    [win.rootViewController.view bringSubviewToFront:_topResetGuestBtn];
 }
 
 - (void)onResetGuestTap {
     if (!_authorized) return;
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"guest_session_id"];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+
+    ARResetGuestSessionOnly();
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosResetGuestNotification" object:nil];
-    [self showWelcomePopup:ARText(@"Guest session reset", @"Misafir oturumu sıfırlandı")];
+
+    [_guestExitTimer invalidate];
+    _guestExitTimer = nil;
+    _guestExitSecondsLeft = 5;
+
+    UIWindow *win = [self overlayWindow];
+    ARSpawnGlassShatterInView(win.rootViewController.view,
+                              _topResetGuestBtn ? _topResetGuestBtn.center : CGPointMake(win.bounds.size.width * 0.5, 40.0),
+                              ARRedTitleColor(1.0),
+                              16);
+
+    if (_topResetGuestBtn) {
+        _topResetGuestBtn.enabled = NO;
+        [_topResetGuestBtn setTitle:@"Exiting in 5s..." forState:UIControlStateNormal];
+    }
+
+    [self showWelcomePopup:ARText(@"Guest reset! Closing in 5s...", @"Misafir sıfırlandı! 5sn içinde çıkılıyor...")];
+
+    __weak typeof(self) weakSelf = self;
+    _guestExitTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_guestExitSecondsLeft -= 1;
+        if (strongSelf->_topResetGuestBtn) {
+            NSInteger s = MAX(0, strongSelf->_guestExitSecondsLeft);
+            [strongSelf->_topResetGuestBtn setTitle:[NSString stringWithFormat:@"Exiting in %lds...", (long)s]
+                                           forState:UIControlStateNormal];
+        }
+        if (strongSelf->_guestExitSecondsLeft <= 0) {
+            [timer invalidate];
+            strongSelf->_guestExitTimer = nil;
+            [strongSelf removeActiveOverlays];
+            exit(0);
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_guestExitTimer forMode:NSRunLoopCommonModes];
 }
 
+// 1 kere basinca aninda ac, 1 kere daha basinca kapat
 - (void)handleIconTap {
     [self ensureFloatingIconVisible];
     if (!_authorized) {
@@ -1236,14 +1373,26 @@ static void ARToggleExternalModMenuSafe(UIWindow *protectedWindow, BOOL *menuSho
     [_startupHideTimer invalidate];
     _startupHideTimer = nil;
 
-    [self showTopResetGuestButton];
-    BOOL shown = _externalMenuShown;
-    ARToggleExternalModMenuSafe(_overlayWin, &shown);
-    _externalMenuShown = shown;
+    _menuOpen = !_menuOpen;
+    UIWindow *win = [self overlayWindow];
+    CGPoint iconCenter = _floatingIcon ? _floatingIcon.center : CGPointMake(40.0, 40.0);
+
+    if (_menuOpen) {
+        [self setTopResetGuestVisible:YES];
+        ARApplyExternalModMenuState(YES, _overlayWin);
+        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
+    } else {
+        [self setTopResetGuestVisible:NO];
+        ARApplyExternalModMenuState(NO, _overlayWin);
+        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
+    }
+
+    [self ensureFloatingIconVisible];
 }
 
 - (void)dealloc {
     [_startupHideTimer invalidate];
+    [_guestExitTimer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
