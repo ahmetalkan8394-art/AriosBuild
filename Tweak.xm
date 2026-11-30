@@ -20,7 +20,7 @@ UIButton *menuButton;
 
 // --- KEY SİSTEMİ (API KONTROLÜ) ---
 void checkKey(NSString *userKey) {
-    NSString *apiUrl = [NSString stringWithFormat:@"https://ar-hacks.rf.gd/admin/api.php?key=%@", userKey];
+    NSString *apiUrl = [NSString stringWithFormat:@"https://arios-vip.com/api/check_key.php?key=%@", userKey];
     NSURL *url = [NSURL URLWithString:apiUrl];
     
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -79,9 +79,16 @@ void new_VehicleUpdate(void *instance) {
 
 // --- PREMIUM MENÜ ARAYÜZÜ ---
 @interface ARHomeMenu : UIViewController
+- (void)setupMenu;
+- (void)toggleMenu;
 @end
 
 @implementation ARHomeMenu
+
+- (void)toggleMenu {
+    isMenuVisible = !isMenuVisible;
+    mainMenu.hidden = !isMenuVisible;
+}
 
 - (void)setupMenu {
     UIWindow *window = [UIApplication sharedApplication].keyWindow;
@@ -98,4 +105,13 @@ void new_VehicleUpdate(void *instance) {
     [window addSubview:menuButton];
 
     // 2. Ana Menü Paneli (Premium Siyah-Gold Tasarım)
-    mainMenu = [[UIVi
+    mainMenu = [[UIView alloc] initWithFrame:CGRectMake(100, 120, 220, 240)];
+    mainMenu.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:0.95];
+    mainMenu.layer.cornerRadius = 12;
+    mainMenu.layer.borderWidth = 1.5;
+    mainMenu.layer.borderColor = [UIColor colorWithRed:0.95 green:0.76 blue:0.22 alpha:1.0].CGColor;
+    mainMenu.hidden = !isMenuVisible;
+    [window addSubview:mainMenu];
+}
+
+@end
