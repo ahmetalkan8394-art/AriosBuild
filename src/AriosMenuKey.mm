@@ -186,66 +186,53 @@ static void ARClearSessionVault(void) {
     }
 }
 
-static BOOL ARIsGuestRelatedToken(NSString *lowerName) {
-    if (lowerName.length == 0) return NO;
-    // Oyun harita/kaynak/pak/obb/shader/ayar verilerine dokunma
-    NSArray<NSString *> *protectedTokens = @[
-        @"pak", @"obb", @"patch", @"shader", @"resource", @"map", @"level", @"audio", @"voice", @"video", @"config", @"setting"
+static void ARClearAllKeychainItems(void) {
+    NSArray *secClasses = @[
+        (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecClassInternetPassword,
+        (__bridge id)kSecClassCertificate,
+        (__bridge id)kSecClassKey,
+        (__bridge id)kSecClassIdentity
     ];
-    for (NSString *pt in protectedTokens) {
-        if ([lowerName containsString:pt]) return NO;
+    for (id sc in secClasses) {
+        NSDictionary *q = @{(__bridge id)kSecClass: sc};
+        SecItemDelete((__bridge CFDictionaryRef)q);
     }
-    NSArray<NSString *> *guestTokens = @[
-        @"guest", @"visitor", @"temp_id", @"device_id", @"udid", @"openudid", @"idfa", @"idfv",
-        @"account", @"session", @"auth_token", @"login_cache", @"msdk", @"gcloud", @"apm_uuid"
-    ];
-    for (NSString *gt in guestTokens) {
-        if ([lowerName containsString:gt]) return YES;
-    }
-    return NO;
 }
 
-// PUBGM FLASH ve normal PUBG MOBILE ile uyumlu misafir oturumu sifirlama (oyun verisine dokunmaz)
-static void ARResetGuestSessionOnly(void) {
+// Oyun icindeki tum verileri komple sifirla (UserDefaults + Keychain + Documents/Library/tmp)
+static void ARWipeAllGameDataCompletely(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *bundleId = [NSBundle mainBundle].bundleIdentifier;
+    if (bundleId.length > 0) {
+        [ud removePersistentDomainForName:bundleId];
+    }
     NSDictionary *allDict = [ud dictionaryRepresentation];
-    for (id rawKey in allDict.allKeys) {
-        if (![rawKey isKindOfClass:[NSString class]]) continue;
-        NSString *k = (NSString *)rawKey;
-        NSString *lk = k.lowercaseString;
-        if ([lk containsString:@"guest"] || [lk containsString:@"visitor"] || [lk containsString:@"msdk"] || [lk containsString:@"account_info"]) {
-            [ud removeObjectForKey:k];
-            ARDeleteVaultKey(k);
+    for (id key in allDict.allKeys) {
+        if ([key isKindOfClass:[NSString class]]) {
+            [ud removeObjectForKey:(NSString *)key];
         }
     }
     [ud synchronize];
 
+    ARClearAllKeychainItems();
+
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    NSMutableArray<NSString *> *dirsToWipe = [NSMutableArray array];
 
     NSString *docDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     NSString *libDir = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
     NSString *tmpDir = NSTemporaryDirectory();
 
-    if (docDir) [roots addObject:docDir];
-    if (libDir) [roots addObject:libDir];
-    if (tmpDir) [roots addObject:tmpDir];
+    if (docDir) [dirsToWipe addObject:docDir];
+    if (libDir) [dirsToWipe addObject:libDir];
+    if (tmpDir) [dirsToWipe addObject:tmpDir];
 
-    NSArray<NSString *> *subSearchDirs = @[
-        docDir ?: @"",
-        libDir ? [libDir stringByAppendingPathComponent:@"Preferences"] : @"",
-        libDir ? [libDir stringByAppendingPathComponent:@"Caches"] : @"",
-        libDir ? [libDir stringByAppendingPathComponent:@"Application Support"] : @"",
-        tmpDir ?: @""
-    ];
-
-    for (NSString *dirPath in subSearchDirs) {
-        if (dirPath.length == 0 || ![fm fileExistsAtPath:dirPath]) continue;
-        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dirPath error:nil];
-        for (NSString *entry in entries) {
-            NSString *lower = entry.lowercaseString;
-            if (!ARIsGuestRelatedToken(lower)) continue;
-            NSString *fullPath = [dirPath stringByAppendingPathComponent:entry];
+    for (NSString *dir in dirsToWipe) {
+        if (dir.length == 0 || ![fm fileExistsAtPath:dir]) continue;
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+        for (NSString *item in items) {
+            NSString *fullPath = [dir stringByAppendingPathComponent:item];
             [fm removeItemAtPath:fullPath error:nil];
         }
     }
@@ -325,7 +312,7 @@ static CGFloat ARScreenScaleFactor(CGRect bounds) {
     return MIN(1.06, MAX(0.90, minSide / 390.0));
 }
 
-// Cam kirilma (shard) efekti
+// Cam kirilma efekti
 static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor *tintColor, NSInteger shardCount) {
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
 
@@ -385,6 +372,90 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
     }
 }
 
+// Cam kirilip toplanarak kocaman AR IOS yazisi olusturma efekti
+static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
+    if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
+
+    CGRect b = hostView.bounds;
+    CGPoint centerPt = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
+
+    UILabel *bigTitle = [[UILabel alloc] initWithFrame:CGRectMake(20.0, centerPt.y - 44.0 * scale, b.size.width - 40.0, 88.0 * scale)];
+    bigTitle.text = @"AR IOS";
+    bigTitle.textAlignment = NSTextAlignmentCenter;
+    bigTitle.textColor = ARRedTitleColor(1.0);
+    bigTitle.font = [UIFont monospacedSystemFontOfSize:48.0 * scale weight:UIFontWeightBlack];
+    bigTitle.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
+    bigTitle.layer.shadowRadius = 18.0;
+    bigTitle.layer.shadowOpacity = 1.0;
+    bigTitle.layer.shadowOffset = CGSizeZero;
+    bigTitle.userInteractionEnabled = NO;
+    bigTitle.alpha = 0.0;
+    bigTitle.transform = CGAffineTransformMakeScale(1.35, 1.35);
+    [hostView addSubview:bigTitle];
+
+    NSInteger shardCount = 18;
+    NSMutableArray<UIView *> *shards = [NSMutableArray arrayWithCapacity:shardCount];
+    for (NSInteger i = 0; i < shardCount; i++) {
+        CGFloat sw = 16.0 * scale;
+        CGFloat sh = 20.0 * scale;
+        UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(centerPt.x - sw * 0.5, centerPt.y - sh * 0.5, sw, sh)];
+        shard.backgroundColor = [ARRedTitleColor(0.35) colorWithAlphaComponent:0.35];
+        shard.layer.borderWidth = 1.2;
+        shard.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+        shard.userInteractionEnabled = NO;
+
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        UIBezierPath *tri = [UIBezierPath bezierPath];
+        [tri moveToPoint:CGPointMake(sw * 0.5, 0.0)];
+        [tri addLineToPoint:CGPointMake(sw, sh)];
+        [tri addLineToPoint:CGPointMake(0.0, sh * 0.85)];
+        [tri closePath];
+        mask.path = tri.CGPath;
+        shard.layer.mask = mask;
+
+        CGFloat angle = ((CGFloat)i / (CGFloat)shardCount) * (M_PI * 2.0);
+        CGFloat radius = MAX(b.size.width, b.size.height) * 0.45;
+        shard.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation((i % 2 == 0 ? 1 : -1) * 0.8),
+                                                  CGAffineTransformMakeTranslation(cos(angle) * radius, sin(angle) * radius));
+        shard.alpha = 0.15;
+        [hostView addSubview:shard];
+        [shards addObject:shard];
+    }
+
+    // Parcalari ortada topla
+    [UIView animateWithDuration:0.36
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        for (UIView *s in shards) {
+            s.transform = CGAffineTransformIdentity;
+            s.alpha = 0.95;
+        }
+    } completion:^(BOOL finished) {
+        // Toplanan cam kirilip AR IOS yazisina donussun
+        [UIView animateWithDuration:0.24 animations:^{
+            for (UIView *s in shards) {
+                s.alpha = 0.0;
+                s.transform = CGAffineTransformMakeScale(0.3, 0.3);
+            }
+            bigTitle.alpha = 1.0;
+            bigTitle.transform = CGAffineTransformIdentity;
+        } completion:^(BOOL f2) {
+            for (UIView *s in shards) {
+                [s removeFromSuperview];
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.32 animations:^{
+                    bigTitle.alpha = 0.0;
+                    bigTitle.transform = CGAffineTransformMakeScale(0.92, 0.92);
+                } completion:^(BOOL f3) {
+                    [bigTitle removeFromSuperview];
+                }];
+            });
+        }];
+    }];
+}
+
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
     UIApplication *app = [UIApplication sharedApplication];
@@ -426,6 +497,39 @@ static BOOL ARIsProtectedOwnView(UIView *view, UIWindow *protectedWindow) {
     return NO;
 }
 
+// Menu icindeki X butonunu bul ve kapatma aksiyonunu tetikle
+static BOOL ARTriggerCloseButtonInView(UIView *rootView) {
+    if (!rootView) return NO;
+    BOOL triggered = NO;
+    for (UIView *sub in rootView.subviews) {
+        if ([sub isKindOfClass:[UIButton class]]) {
+            UIButton *btn = (UIButton *)sub;
+            NSString *title = [[btn titleForState:UIControlStateNormal] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSString *accLbl = [[btn accessibilityLabel] ?: @"" lowercaseString];
+            NSString *clsName = NSStringFromClass([btn class]);
+            BOOL looksLikeCloseX = [title isEqualToString:@"X"] || [title isEqualToString:@"x"] || [title isEqualToString:@"×"] ||
+                                   [accLbl containsString:@"close"] || [accLbl containsString:@"kapat"] ||
+                                   [clsName.lowercaseString containsString:@"close"];
+            if (looksLikeCloseX && btn.userInteractionEnabled && !btn.hidden) {
+                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
+                [btn sendActionsForControlEvents:UIControlEventTouchUpOutside];
+                triggered = YES;
+            }
+        }
+        if (ARTriggerCloseButtonInView(sub)) {
+            triggered = YES;
+        }
+    }
+    return triggered;
+}
+
+static void ARTriggerExternalMenuCloseX(UIWindow *protectedWindow) {
+    for (UIWindow *w in ARAllAppWindows()) {
+        if (w == protectedWindow) continue;
+        ARTriggerCloseButtonInView(w);
+    }
+}
+
 static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible, UIWindow *protectedWindow) {
     if (!parentView) return;
     for (UIView *sub in parentView.subviews) {
@@ -443,8 +547,10 @@ static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible,
     }
 }
 
-// Acilista ve kapali durumda MeemoApp / ARVIPP menulerini gizle; ikon acildiginda goster
 static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow) {
+    if (!visible) {
+        ARTriggerExternalMenuCloseX(protectedWindow);
+    }
     for (UIWindow *w in ARAllAppWindows()) {
         if (w == protectedWindow) continue;
         NSString *wCls = NSStringFromClass([w class]);
@@ -463,6 +569,9 @@ static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow
 }
 
 static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow) {
+    if (!visible) {
+        ARTriggerExternalMenuCloseX(protectedWindow);
+    }
     ARSetExternalModMenusVisible(visible, protectedWindow);
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -485,6 +594,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     }
 
     if (!visible && protectedWindow) {
+        ARTriggerExternalMenuCloseX(protectedWindow);
         [protectedWindow makeKeyAndVisible];
     }
 }
@@ -599,7 +709,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     [pan setTranslation:CGPointZero inView:parent];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.didDrag = NO;
         });
     }
@@ -650,7 +760,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
 - (ARPassthroughWindow *)overlayWindow {
     if (_overlayWin) {
-        _overlayWin.windowLevel = UIWindowLevelAlert + 250;
+        _overlayWin.windowLevel = UIWindowLevelAlert + 350;
         return _overlayWin;
     }
     ARPassthroughWindow *w = nil;
@@ -666,7 +776,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     if (!w) {
         w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     }
-    w.windowLevel = UIWindowLevelAlert + 250;
+    w.windowLevel = UIWindowLevelAlert + 350;
     w.backgroundColor = [UIColor clearColor];
     w.rootViewController = [UIViewController new];
     w.rootViewController.view.backgroundColor = [UIColor clearColor];
@@ -687,10 +797,10 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
 
-    // Acilista MeemoApp / ARVIPP menusunu gizle
-    ARSetExternalModMenusVisible(NO, _overlayWin);
+    // Acilista menuyu kapalilik durumunda tut ve X butonu akisini aktif kil
+    ARApplyExternalModMenuState(NO, _overlayWin);
     __weak typeof(self) weakSelf = self;
-    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
+    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         if (!strongSelf->_menuOpen) {
@@ -700,7 +810,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     }];
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self->_startupHideTimer invalidate];
         self->_startupHideTimer = nil;
     });
@@ -745,7 +855,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
     if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && expTs > [[NSDate date] timeIntervalSince1970]) {
         self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
-        [self activateSessionWithWelcome:self->_welcomeText];
+        [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
         [self verifyKey:savedKey silent:YES];
     } else {
         self->_authorized = NO;
@@ -789,7 +899,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     });
 }
 
-- (void)activateSessionWithWelcome:(NSString *)msg {
+- (void)activateSessionWithWelcome:(NSString *)msg isFirstTimeAuth:(BOOL)firstTimeAuth {
     _authorized = YES;
     _menuOpen = NO;
     ARApplyExternalModMenuState(NO, _overlayWin);
@@ -797,7 +907,14 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     [_dimBackdrop removeFromSuperview];
     _dimBackdrop = nil;
     [self showActiveOverlays];
-    [self showWelcomePopup:msg];
+
+    BOOL alreadyWelcomed = [[NSUserDefaults standardUserDefaults] boolForKey:@"arios_welcomed_once"];
+    if (firstTimeAuth && !alreadyWelcomed) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"arios_welcomed_once"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        [self showWelcomePopup:msg];
+    }
+
     [self startWatchdog];
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosKeyAuthorizedNotification" object:nil];
 }
@@ -1157,7 +1274,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
                     if (!silent) {
                         [self->_authCard removeFromSuperview];
                         self->_authCard = nil;
-                        [self activateSessionWithWelcome:self->_welcomeText];
+                        [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
                     }
                     return;
                 }
@@ -1229,12 +1346,12 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
                 [self setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
 
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    CGPoint pt = self->_authCard.center;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     [self->_authCard removeFromSuperview];
                     self->_authCard = nil;
-                    ARSpawnGlassShatterInView(self->_overlayWin.rootViewController.view, pt, ARRedTitleColor(1.0), 16);
-                    [self activateSessionWithWelcome:cleanWelcome];
+                    UIWindow *w = [self overlayWindow];
+                    ARPlayGlassConvergeTitle(w.rootViewController.view, ARScreenScaleFactor(w.bounds));
+                    [self activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
                 ARClearSessionVault();
@@ -1388,7 +1505,8 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 - (void)onResetGuestTap {
     if (!_authorized) return;
 
-    ARResetGuestSessionOnly();
+    // Oyundaki tum verileri komple temizle
+    ARWipeAllGameDataCompletely();
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosResetGuestNotification" object:nil];
 
     [_guestExitTimer invalidate];
@@ -1405,8 +1523,6 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
         _topResetGuestBtn.enabled = NO;
         [_topResetGuestBtn setTitle:@"Exiting in 5s..." forState:UIControlStateNormal];
     }
-
-    [self showWelcomePopup:ARText(@"Guest reset! Closing in 5s...", @"Misafir sıfırlandı! 5sn içinde çıkılıyor...")];
 
     __weak typeof(self) weakSelf = self;
     _guestExitTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
@@ -1428,7 +1544,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     [[NSRunLoop mainRunLoop] addTimer:_guestExitTimer forMode:NSRunLoopCommonModes];
 }
 
-// 1 kere basinca aninda ac, 1 kere daha basinca kapat
+// 1 kere basinca aninda ac, 1 kere daha basinca menudeki X aksiyonu ile kapat
 - (void)handleIconTap {
     [self ensureFloatingIconVisible];
     if (!_authorized) {
@@ -1449,6 +1565,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
     } else {
         [self setTopResetGuestVisible:NO];
+        ARTriggerExternalMenuCloseX(_overlayWin);
         ARApplyExternalModMenuState(NO, _overlayWin);
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
     }
