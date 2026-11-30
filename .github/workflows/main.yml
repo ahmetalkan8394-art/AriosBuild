@@ -22,11 +22,12 @@ jobs:
       - name: Compile Tweak.xm with clang
         run: |
           set -e
-          mkdir -p build
+          rm -rf build && mkdir -p build
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 
           clang++ -target arm64-apple-ios14.0 \
             -isysroot "$SDK_PATH" \
+            -x objective-c++ \
             -fobjc-arc \
             -c Tweak.xm -o build/Tweak.o
 
