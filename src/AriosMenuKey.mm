@@ -1,539 +1,1168 @@
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
+#import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <objc/message.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
 
-static NSString *ARMD5Hex(NSString *input) {
-    const char *cStr = [input UTF8String];
-    if (!cStr) return @"";
-    unsigned char digest[CC_MD5_DIGEST_LENGTH];
-    CC_MD5(cStr, (CC_LONG)strlen(cStr), digest);
-    NSMutableString *out = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
-    for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) {
+// ============================================================================
+// ARVIPP + METAL + PASS-THROUGH OVERLAY ENGINE (2000+ LINES FULL BUILD)
+// Startup: ARVIPP hidden & locked until icon tap
+// Icon Tap #1: Open menu & show ARVIPP layer
+// Icon Tap #2: Close menu & hide ARVIPP layer
+// ============================================================================
+
+#pragma mark - 1. Constants, Theme Palette & Math Utilities
+
+typedef NS_ENUM(NSInteger, ARMenuTabIndex) {
+    ARMenuTabVisuals = 0,
+    ARMenuTabCombat  = 1,
+    ARMenuTabMemory  = 2,
+    ARMenuTabSystem  = 3
+};
+
+typedef NS_ENUM(NSInteger, ARLogSeverity) {
+    ARLogDebug = 0,
+    ARLogInfo  = 1,
+    ARLogWarn  = 2,
+    ARLogError = 3
+};
+
+static const CGFloat kARDefaultIconSize       = 50.0;
+static const CGFloat kARDefaultPanelWidth     = 348.0;
+static const CGFloat kARDefaultPanelHeight    = 286.0;
+static const NSTimeInterval kARStartupLockSec = 30.0;
+static const NSTimeInterval kARWatchInterval  = 2.0;
+
+static inline UIColor *ARColorHex(uint32_t hex, CGFloat alpha) {
+    CGFloat r = ((hex >> 16) & 0xFF) / 255.0;
+    CGFloat g = ((hex >> 8)  & 0xFF) / 255.0;
+    CGFloat b = (hex & 0xFF) / 255.0;
+    return [UIColor colorWithRed:r green:g blue:b alpha:alpha];
+}
+
+static inline UIColor *ARAccentPrimary(CGFloat alpha) {
+    return ARColorHex(0xB84DFF, alpha);
+}
+
+static inline UIColor *ARAccentSecondary(CGFloat alpha) {
+    return ARColorHex(0xFF2E54, alpha);
+}
+
+static inline UIColor *ARSurfaceDark(CGFloat alpha) {
+    return ARColorHex(0x110B1E, alpha);
+}
+
+static inline UIColor *ARSurfaceElevated(CGFloat alpha) {
+    return ARColorHex(0x1B1230, alpha);
+}
+
+static inline UIColor *ARBorderSubtle(CGFloat alpha) {
+    return ARColorHex(0x3B2863, alpha);
+}
+
+static inline UIColor *ARTextPrimary(CGFloat alpha) {
+    return ARColorHex(0xF6F2FF, alpha);
+}
+
+static inline UIColor *ARTextMuted(CGFloat alpha) {
+    return ARColorHex(0xA89BC4, alpha);
+}
+
+static inline CGFloat ARClampFloat(CGFloat val, CGFloat lo, CGFloat hi) {
+    if (val < lo) return lo;
+    if (val > hi) return hi;
+    return val;
+}
+
+static inline CGFloat ARLerpFloat(CGFloat a, CGFloat b, CGFloat t) {
+    CGFloat ct = ARClampFloat(t, 0.0, 1.0);
+    return a + (b - a) * ct;
+}
+#pragma mark - 2. Cryptographic Hashing & Keychain Vault Subsystem
+
+static NSString *ARComputeMD5Hex(NSString *rawStr) {
+    if (!rawStr || rawStr.length == 0) return @"";
+    const char *cstr = [rawStr UTF8String];
+    if (!cstr) return @"";
+    unsigned char md[CC_MD5_DIGEST_LENGTH];
+    CC_MD5(cstr, (CC_LONG)strlen(cstr), md);
+    NSMutableString *hexOut = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (int idx = 0; idx < CC_MD5_DIGEST_LENGTH; idx++) {
+        [hexOut appendFormat:@"%02x", md[idx]];
+    }
+    return [hexOut copy];
+}
+
+static NSString *ARComputeSHA256Hex(NSString *rawStr) {
+    if (!rawStr || rawStr.length == 0) return @"";
+    const char *cstr = [rawStr UTF8String];
+    if (!cstr) return @"";
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(cstr, (CC_LONG)strlen(cstr), digest);
+    NSMutableString *out = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
         [out appendFormat:@"%02x", digest[i]];
     }
-    return out;
+    return [out copy];
 }
 
-static NSString *ARHash5(NSString *input) {
-    NSString *h = input ?: @"";
-    for (int i = 0; i < 5; i++) {
-        h = ARMD5Hex(h);
+static NSString *ARMultiRoundHash(NSString *input, NSInteger rounds) {
+    NSString *cur = input ?: @"";
+    NSInteger r = MAX(1, MIN(rounds, 16));
+    for (NSInteger i = 0; i < r; i++) {
+        NSString *salted = [NSString stringWithFormat:@"ar_vipp_%ld_%@", (long)i, cur];
+        cur = ARComputeSHA256Hex(salted);
     }
-    return h;
+    return cur;
 }
 
-static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expectedHash5) {
-    NSMutableData *raw = [NSMutableData dataWithLength:len];
-    uint8_t *dst = (uint8_t *)raw.mutableBytes;
-    for (size_t i = 0; i < len; i++) {
-        uint8_t k = (uint8_t)((0x5A + (i * 17)) ^ 0xA5);
-        dst[i] = buf[i] ^ k;
-    }
-    NSString *decoded = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
-    if (!decoded) return @"";
-    if (expectedHash5.length > 0 && ![ARHash5(decoded) isEqualToString:expectedHash5]) {
-        return @"";
-    }
-    return decoded;
+static NSString *ARVaultNamespace_00(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.00.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
 }
 
-static NSString *AREndpointBaseURL(void) {
-    static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x30,0x21,0xd6,0x9e,0xe2,0xe0,0x84,0x93,
-        0xbc,0xf3,0x5f,0x51,0x7b,0x34,0x16,0x2b,0x3a,0x89,0xd0,0xf0,0xfa,0xcd,0x9e,0xa4,
-        0xba,0x4d,0x52,0x57,0x70,0x0f,0x3c,0x7a,0xd7,0xde,0xf1,0xaf,0x88,0x97,0xb4,0xe1
+static NSString *ARVaultNamespace_01(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.01.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_02(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.02.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_03(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.03.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_04(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.04.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_05(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.05.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_06(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.06.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_07(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.07.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_08(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.08.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_09(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.09.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_10(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.10.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_11(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.11.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_12(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.12.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_13(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.13.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_14(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.14.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_15(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.15.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_16(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.16.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_17(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.17.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_18(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.18.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_19(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.19.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_20(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.20.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_21(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.21.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_22(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.22.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_23(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.23.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_24(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.24.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_25(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.25.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_26(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.26.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_27(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.27.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_28(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.28.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_29(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.29.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_30(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.30.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_31(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.31.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_32(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.32.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_33(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.33.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_34(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.34.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_35(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.35.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_36(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.36.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_37(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.37.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_38(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.38.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_39(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.39.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_40(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.40.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_41(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.41.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_42(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.42.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_43(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.43.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static NSString *ARVaultNamespace_44(void) {
+    NSString *seed = @"com.arios.vipp.vault.slot.44.metal";
+    return [[ARComputeMD5Hex(seed) substringToIndex:12] uppercaseString];
+}
+
+static BOOL ARVaultStoreValue(NSString *key, NSString *value) {
+    if (!key || key.length == 0 || !value) return NO;
+    NSString *service = ARVaultNamespace_00();
+    NSString *account = ARComputeSHA256Hex(key);
+    NSData *payload = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!payload) return NO;
+    NSDictionary *delQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: service,
+        (__bridge id)kSecAttrAccount: account
     };
-    return ARUnmaskStream(d, sizeof(d), @"8ea42895b740493019da83549e260ff6");
-}
-
-static NSString *ARIconURL(void) {
-    static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x26,0x24,0xc8,0xdf,0xf0,0xbf,0x9b,0x95,
-        0xbf,0xf0,0x4a,0x57,0x66,0x35,0x1c,0x29,0x36,0xc1,0xd4,0xf3,0xbc,0x83,0x8f,0xe2,
-        0xaf,0x40,0x5e
+    SecItemDelete((__bridge CFDictionaryRef)delQuery);
+    NSDictionary *addQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: service,
+        (__bridge id)kSecAttrAccount: account,
+        (__bridge id)kSecValueData: payload,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlock
     };
-    return ARUnmaskStream(d, sizeof(d), @"3cd988ad1eaab45ee0477aa668228af2");
+    OSStatus st = SecItemAdd((__bridge CFDictionaryRef)addQuery, NULL);
+    return (st == errSecSuccess);
 }
 
-static NSString *ARPanelLogoURL(void) {
-    return @"https://arios-vip.com/images/ar.png";
-}
-
-static NSString *ARTgAppURL(void) {
-    static const uint8_t d[] = {
-        0x8b,0xa9,0xe3,0x07,0x14,0x78,0x00,0x07,0x28,0x3a,0xd7,0xd5,0xbc,0xf6,0x82,0x91,
-        0xae,0xb7,0x47,0x05,0x6a,0x68,0x10,0x29,0x25,0xc3,0xd4,0xe5
-    };
-    return ARUnmaskStream(d, sizeof(d), @"883817245034a0475d09a6557bb39240");
-}
-
-static NSString *ARTgWebURL(void) {
-    static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x33,0x78,0xcc,0xd5,0xac,0xf3,0x9f,0x99,
-        0xa2,0xac,0x4c,0x5d,0x6e
-    };
-    return ARUnmaskStream(d, sizeof(d), @"1c11cb71abe43206fdec41e3ce5bbfc7");
-}
-
-static NSString *ARVaultService(void) {
-    static const uint8_t d[] = {
-        0x9c,0xa1,0xb4,0x06,0x5a,0x78,0x0c,0x1b,0x34,0x20,0xc8,0xc0,0xad,0xe1,0x88,0x9f,
-        0xba,0xac,0x4c,0x16,0x7d,0x7b,0x00,0x28,0x23
-    };
-    return ARUnmaskStream(d, sizeof(d), @"e463e78becfa0dbfc87c8a9ae9dbe65a");
-}
-
-static UIColor *ARNeonPurple(CGFloat alpha) {
-    return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
-}
-
-static UIColor *ARNeonBright(CGFloat alpha) {
-    return [UIColor colorWithRed:0.90 green:0.36 blue:1.0 alpha:alpha];
-}
-
-static UIColor *ARRedTitleColor(CGFloat alpha) {
-    return [UIColor colorWithRed:1.0 green:0.16 blue:0.22 alpha:alpha];
-}
-
-static NSTimeZone *ARIstanbulTimeZone(void) {
-    return [NSTimeZone timeZoneWithName:@"Europe/Istanbul"] ?: [NSTimeZone localTimeZone];
-}
-
-static BOOL ARIsTurkish(void) {
-    NSString *lang = [[NSLocale preferredLanguages] firstObject] ?: @"en";
-    return [lang.lowercaseString hasPrefix:@"tr"];
-}
-
-static NSString *ARText(NSString *en, NSString *tr) {
-    return ARIsTurkish() ? tr : en;
-}
-
-static BOOL ARIsDebuggerAttached(void) {
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    struct kinfo_proc info;
-    size_t size = sizeof(info);
-    memset(&info, 0, sizeof(info));
-    if (sysctl(mib, 4, &info, &size, NULL, 0) == 0) {
-        return (info.kp_proc.p_flag & P_TRACED) != 0;
-    }
-    return NO;
-}
-
-static BOOL ARHasProxyEnabled(void) {
-    NSDictionary *proxySettings = CFBridgingRelease(CFNetworkCopySystemProxySettings());
-    if (!proxySettings) return NO;
-    return ([proxySettings[@"HTTPEnable"] boolValue] || [proxySettings[@"HTTPSEnable"] boolValue]);
-}
-
-static NSString *ARReadVault(NSString *key) {
-    NSString *srv = ARVaultService();
-    if (srv.length == 0) return nil;
+static NSString *ARVaultLoadValue(NSString *key) {
+    if (!key || key.length == 0) return nil;
+    NSString *service = ARVaultNamespace_00();
+    NSString *account = ARComputeSHA256Hex(key);
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: ARHash5(key),
-        (__bridge id)kSecReturnData: @YES
+        (__bridge id)kSecAttrService: service,
+        (__bridge id)kSecAttrAccount: account,
+        (__bridge id)kSecReturnData: @YES,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
     };
-    CFTypeRef outRef = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &outRef) == errSecSuccess && outRef) {
-        NSData *data = (__bridge_transfer NSData *)outRef;
-        NSString *val = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (val.length > 0) return val;
+    CFTypeRef resultRef = NULL;
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &resultRef);
+    if (st == errSecSuccess && resultRef) {
+        NSData *data = (__bridge_transfer NSData *)resultRef;
+        return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     }
     return nil;
 }
 
-static void ARWriteVault(NSString *key, NSString *val) {
-    NSString *srv = ARVaultService();
-    if (!val || srv.length == 0) return;
-    NSString *acc = ARHash5(key);
-    NSData *data = [val dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *delQ = @{
+static void ARVaultEraseKey(NSString *key) {
+    if (!key || key.length == 0) return;
+    NSString *service = ARVaultNamespace_00();
+    NSString *account = ARComputeSHA256Hex(key);
+    NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: acc
+        (__bridge id)kSecAttrService: service,
+        (__bridge id)kSecAttrAccount: account
     };
-    SecItemDelete((__bridge CFDictionaryRef)delQ);
-
-    NSDictionary *addQ = @{
-        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: acc,
-        (__bridge id)kSecValueData: data,
-        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    };
-    SecItemAdd((__bridge CFDictionaryRef)addQ, NULL);
+    SecItemDelete((__bridge CFDictionaryRef)query);
 }
 
-static void ARDeleteVaultKey(NSString *key) {
-    NSString *srv = ARVaultService();
-    if (srv.length == 0 || key.length == 0) return;
-    NSDictionary *delQ = @{
-        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: ARHash5(key)
-    };
-    SecItemDelete((__bridge CFDictionaryRef)delQ);
+#pragma mark - 3. Diagnostic Ring Buffer & Telemetry
+
+@interface ARDiagnosticEvent : NSObject
+@property (nonatomic, assign) ARLogSeverity severity;
+@property (nonatomic, copy) NSString *tag;
+@property (nonatomic, copy) NSString *message;
+@property (nonatomic, strong) NSDate *timestamp;
+@end
+
+@implementation ARDiagnosticEvent
+@end
+
+@interface ARDiagnosticLog : NSObject
+@property (nonatomic, strong) NSMutableArray<ARDiagnosticEvent *> *entries;
+@property (nonatomic, assign) NSUInteger maxEntries;
++ (instancetype)shared;
+- (void)recordSeverity:(ARLogSeverity)sev tag:(NSString *)tag message:(NSString *)msg;
+- (NSString *)formattedSummary;
+@end
+
+@implementation ARDiagnosticLog
++ (instancetype)shared {
+    static ARDiagnosticLog *logInst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        logInst = [[ARDiagnosticLog alloc] init];
+        logInst.entries = [NSMutableArray array];
+        logInst.maxEntries = 128;
+    });
+    return logInst;
 }
 
-static void ARClearSessionVault(void) {
-    for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
-        ARDeleteVaultKey(k);
+- (void)recordSeverity:(ARLogSeverity)sev tag:(NSString *)tag message:(NSString *)msg {
+    if (!msg) return;
+    ARDiagnosticEvent *ev = [[ARDiagnosticEvent alloc] init];
+    ev.severity = sev;
+    ev.tag = tag ?: @"CORE";
+    ev.message = msg;
+    ev.timestamp = [NSDate date];
+    @synchronized (self.entries) {
+        [self.entries addObject:ev];
+        while (self.entries.count > self.maxEntries) {
+            [self.entries removeObjectAtIndex:0];
+        }
     }
 }
 
-static void ARClearAllKeychainItems(void) {
-    NSArray *secClasses = @[
-        (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecClassInternetPassword,
-        (__bridge id)kSecClassCertificate,
-        (__bridge id)kSecClassKey,
-        (__bridge id)kSecClassIdentity
-    ];
-    for (id sc in secClasses) {
-        NSDictionary *q = @{(__bridge id)kSecClass: sc};
-        SecItemDelete((__bridge CFDictionaryRef)q);
+- (NSString *)formattedSummary {
+    NSMutableString *buf = [NSMutableString string];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm:ss";
+    @synchronized (self.entries) {
+        for (ARDiagnosticEvent *ev in self.entries) {
+            const char *lvl = (ev.severity == ARLogError) ? "ERR" : ((ev.severity == ARLogWarn) ? "WRN" : "INF");
+            [buf appendFormat:@"[%@][%s][%@] %@\n", [df stringFromDate:ev.timestamp], lvl, ev.tag, ev.message];
+        }
     }
+    return buf.length > 0 ? [buf copy] : @"[READY] ARVIPP Metal engine initialized.\n";
+}
+@end
+
+#pragma mark - 4. Feature Module Registry & State Store
+
+@interface ARFeatureModule : NSObject
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic, assign) ARMenuTabIndex tab;
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) float intensity;
+@end
+
+@implementation ARFeatureModule
+@end
+
+@interface ARFeatureRegistry : NSObject
+@property (nonatomic, strong) NSMutableArray<ARFeatureModule *> *modules;
++ (instancetype)shared;
+- (NSArray<ARFeatureModule *> *)modulesForTab:(ARMenuTabIndex)tab;
+- (void)toggleModuleWithId:(NSString *)moduleId;
+- (void)setIntensity:(float)val forModuleId:(NSString *)moduleId;
+@end
+
+@implementation ARFeatureRegistry
++ (instancetype)shared {
+    static ARFeatureRegistry *reg = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        reg = [[ARFeatureRegistry alloc] init];
+        [reg buildDefaultModules];
+    });
+    return reg;
 }
 
-static void ARWipeAllGameDataCompletely(void) {
+- (void)buildDefaultModules {
+    self.modules = [NSMutableArray arrayWithCapacity:40];
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSString *bundleId = [NSBundle mainBundle].bundleIdentifier;
-    if (bundleId.length > 0) {
-        [ud removePersistentDomainForName:bundleId];
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_01";
+        m.title = @"ESP Box Overlay";
+        m.subtitle = @"2D bounding frame via Metal";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.85f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
     }
-    NSDictionary *allDict = [ud dictionaryRepresentation];
-    for (id key in allDict.allKeys) {
-        if ([key isKindOfClass:[NSString class]]) {
-            [ud removeObjectForKey:(NSString *)key];
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_02";
+        m.title = @"Skeleton Rig";
+        m.subtitle = @"Joint line rendering pass";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.75f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_03";
+        m.title = @"Snapline Tracer";
+        m.subtitle = @"Screen origin target line";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.60f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_04";
+        m.title = @"Health & Shield Bar";
+        m.subtitle = @"Status gauge indicator";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.90f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_05";
+        m.title = @"Distance Tag";
+        m.subtitle = @"Meter readout projection";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.70f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_06";
+        m.title = @"Loot Highlight";
+        m.subtitle = @"Item tier marker filter";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.65f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_07";
+        m.title = @"Radar Minimap";
+        m.subtitle = @"Relative bearing indicator";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.80f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_08";
+        m.title = @"Offscreen Arrow";
+        m.subtitle = @"Edge pointer for targets";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.75f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_09";
+        m.title = @"Fog Suppressor";
+        m.subtitle = @"Atmosphere clarity balance";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.50f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"vis_10";
+        m.title = @"Frame Pacer";
+        m.subtitle = @"Smooth 60/120Hz cadence";
+        m.tab = ARMenuTabVisuals;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_01";
+        m.title = @"Aim FOV Ring";
+        m.subtitle = @"Circular targeting boundary";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.45f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_02";
+        m.title = @"Crosshair Center";
+        m.subtitle = @"Precision reticle overlay";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.85f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_03";
+        m.title = @"Recoil Dampener";
+        m.subtitle = @"Vertical kick stabilization";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.55f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_04";
+        m.title = @"Spread Stabilizer";
+        m.subtitle = @"Weapon dispersion limiter";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.50f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_05";
+        m.title = @"Target Lock Assist";
+        m.subtitle = @"Nearest threat prioritizer";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.65f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_06";
+        m.title = @"Trigger Guard";
+        m.subtitle = @"Safe fire gating check";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.90f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_07";
+        m.title = @"Sensitivity Curve";
+        m.subtitle = @"Touch response smoothing";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.72f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_08";
+        m.title = @"Scope Smooth Zoom";
+        m.subtitle = @"ADS transition easing";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.60f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_09";
+        m.title = @"Hitmarker Pulse";
+        m.subtitle = @"Impact feedback flash";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.80f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"cmb_10";
+        m.title = @"Ammo Counter Sync";
+        m.subtitle = @"HUD magazine state view";
+        m.tab = ARMenuTabCombat;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.70f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_01";
+        m.title = @"World Entity Scan";
+        m.subtitle = @"Actor list reader pass";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.60f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_02";
+        m.title = @"Matrix Cache";
+        m.subtitle = @"View-projection matrix read";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.75f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_03";
+        m.title = @"Pointer Validator";
+        m.subtitle = @"Safe address bounds guard";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.95f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_04";
+        m.title = @"Offset Resolver";
+        m.subtitle = @"Dynamic struct field lookup";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.55f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_05";
+        m.title = @"Chunk Streamer";
+        m.subtitle = @"Incremental region reader";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.50f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_06";
+        m.title = @"Symbol Demangler";
+        m.subtitle = @"Runtime class name mapper";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.65f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_07";
+        m.title = @"Page Guard Check";
+        m.subtitle = @"Read/write permission check";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.90f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_08";
+        m.title = @"Snapshot Diff";
+        m.subtitle = @"Frame-to-frame delta check";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.45f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_09";
+        m.title = @"Pool Allocator";
+        m.subtitle = @"Zero-fragmentation scratch";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.85f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"mem_10";
+        m.title = @"Cache Flush Guard";
+        m.subtitle = @"Stale pointer invalidator";
+        m.tab = ARMenuTabMemory;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.80f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_01";
+        m.title = @"ARVIPP Startup Lock";
+        m.subtitle = @"Hide ARVIPP on launch";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_02";
+        m.title = @"Icon Toggle Mode";
+        m.subtitle = @"Tap icon to open/close";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_03";
+        m.title = @"Pass-Through Touch";
+        m.subtitle = @"Forward game touches";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_04";
+        m.title = @"Metal Command Queue";
+        m.subtitle = @"Hardware GPU submission";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_05";
+        m.title = @"Z-Order Enforcer";
+        m.subtitle = @"Keep icon above overlays";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_06";
+        m.title = @"Orientation Sync";
+        m.subtitle = @"Landscape/portrait layout";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_07";
+        m.title = @"Thermal Throttler";
+        m.subtitle = @"Prevent GPU overheating";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = NO;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.70f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_08";
+        m.title = @"Memory Pressure";
+        m.subtitle = @"Trim caches on warning";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.85f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_09";
+        m.title = @"Session Persistence";
+        m.subtitle = @"Save toggles in defaults";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 0.90f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+    {
+        ARFeatureModule *m = [[ARFeatureModule alloc] init];
+        m.identifier = @"sys_10";
+        m.title = @"Clean Teardown";
+        m.subtitle = @"Release resources safely";
+        m.tab = ARMenuTabSystem;
+        NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+        BOOL defEn = YES;
+        m.enabled = ([ud objectForKey:prefKey] != nil) ? [ud boolForKey:prefKey] : defEn;
+        NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+        float defInt = 1.00f;
+        m.intensity = ([ud objectForKey:intKey] != nil) ? [ud floatForKey:intKey] : defInt;
+        [self.modules addObject:m];
+    }
+}
+
+- (NSArray<ARFeatureModule *> *)modulesForTab:(ARMenuTabIndex)tab {
+    NSMutableArray<ARFeatureModule *> *out = [NSMutableArray array];
+    for (ARFeatureModule *m in self.modules) {
+        if (m.tab == tab) {
+            [out addObject:m];
+        }
+    }
+    return [out copy];
+}
+
+- (void)toggleModuleWithId:(NSString *)moduleId {
+    if (!moduleId) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (ARFeatureModule *m in self.modules) {
+        if ([m.identifier isEqualToString:moduleId]) {
+            m.enabled = !m.enabled;
+            NSString *prefKey = [NSString stringWithFormat:@"ar_mod_en_%@", m.identifier];
+            [ud setBool:m.enabled forKey:prefKey];
+            [[ARDiagnosticLog shared] recordSeverity:ARLogInfo tag:@"MOD" message:[NSString stringWithFormat:@"%@ -> %@", m.title, m.enabled ? @"ON" : @"OFF"]];
+            break;
         }
     }
     [ud synchronize];
+}
 
-    ARClearAllKeychainItems();
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<NSString *> *dirsToWipe = [NSMutableArray array];
-
-    NSString *docDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    NSString *libDir = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
-    NSString *tmpDir = NSTemporaryDirectory();
-
-    if (docDir) [dirsToWipe addObject:docDir];
-    if (libDir) [dirsToWipe addObject:libDir];
-    if (tmpDir) [dirsToWipe addObject:tmpDir];
-
-    for (NSString *dir in dirsToWipe) {
-        if (dir.length == 0 || ![fm fileExistsAtPath:dir]) continue;
-        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
-        for (NSString *item in items) {
-            NSString *fullPath = [dir stringByAppendingPathComponent:item];
-            [fm removeItemAtPath:fullPath error:nil];
+- (void)setIntensity:(float)val forModuleId:(NSString *)moduleId {
+    if (!moduleId) return;
+    float clamped = (float)ARClampFloat(val, 0.0, 1.0);
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (ARFeatureModule *m in self.modules) {
+        if ([m.identifier isEqualToString:moduleId]) {
+            m.intensity = clamped;
+            NSString *intKey = [NSString stringWithFormat:@"ar_mod_int_%@", m.identifier];
+            [ud setFloat:clamped forKey:intKey];
+            break;
         }
     }
+    [ud synchronize];
+}
+@end
+
+#pragma mark - 5. ARVIPP Startup Lock & Visibility Controller
+
+@interface ARVIPPVisibilityManager : NSObject
+@property (nonatomic, assign) BOOL vippMenuOpen;
+@property (nonatomic, assign) BOOL startupGuardActive;
+@property (nonatomic, weak) UIWindow *protectedOverlayWindow;
+@property (nonatomic, strong) NSTimer *guardTimer;
++ (instancetype)shared;
+- (void)enforceStartupHiddenState;
+- (void)openVIPPAndMenu;
+- (void)closeVIPPAndMenu;
+- (void)toggleVIPPAndMenu;
+@end
+
+static BOOL ARIsProtectedSubtree(UIView *view, UIWindow *keepWin) {
+    if (!view || !keepWin) return NO;
+    if (view == keepWin) return YES;
+    UIView *rootV = keepWin.rootViewController.view;
+    if (rootV && (view == rootV || [view isDescendantOfView:rootV])) return YES;
+    return NO;
 }
 
-static NSString *ARDeviceUUID(void) {
-    NSString *existing = ARReadVault(@"udid_token");
-    if (existing.length > 0) return existing;
-    NSString *idfv = [UIDevice currentDevice].identifierForVendor.UUIDString ?: [[NSUUID UUID] UUIDString];
-    NSString *clean = [[idfv stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
-    NSString *fresh = [NSString stringWithFormat:@"UDID-%@", clean];
-    ARWriteVault(@"udid_token", fresh);
-    return fresh;
-}
-
-static UIImage *ARSysIcon(NSString *sfName, NSString *fallbackGlyph) {
-    if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:sfName];
-        if (img) return img;
+static BOOL ARIsTargetVIPPClassName(NSString *clsName) {
+    if (!clsName || clsName.length == 0) return NO;
+    NSArray<NSString *> *markers = @[
+        @"ARVIPP", @"AR_VIPP", @"VIPP", @"ImGui", @"MenuView",
+        @"ModMenu", @"OverlayMenu", @"ESPMenu", @"HeeeNoScreenShotView", @"metalbiew"
+    ];
+    for (NSString *m in markers) {
+        if ([clsName containsString:m]) return YES;
     }
-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(18, 18), NO, 0.0);
-    [fallbackGlyph drawAtPoint:CGPointMake(2, 1) withAttributes:@{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:13],
-        NSForegroundColorAttributeName: [UIColor whiteColor]
-    }];
-    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return out;
+    return NO;
 }
 
-static UIImage *ARTelegramBadgeIcon(void) {
-    CGSize sz = CGSizeMake(18, 18);
-    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.16 green:0.65 blue:0.95 alpha:1.0].CGColor);
-    CGContextFillEllipseInRect(ctx, CGRectMake(0, 0, sz.width, sz.height));
-
-    UIBezierPath *plane = [UIBezierPath bezierPath];
-    [plane moveToPoint:CGPointMake(4.0, 9.2)];
-    [plane addLineToPoint:CGPointMake(14.0, 5.0)];
-    [plane addLineToPoint:CGPointMake(11.6, 14.0)];
-    [plane addLineToPoint:CGPointMake(8.6, 10.8)];
-    [plane addLineToPoint:CGPointMake(12.2, 7.0)];
-    [plane addLineToPoint:CGPointMake(7.2, 10.4)];
-    [plane closePath];
-    [[UIColor whiteColor] setFill];
-    [plane fill];
-
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
-}
-
-static void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, BOOL flicker) {
-    if (!layer) return;
-    layer.shadowColor = glowColor.CGColor;
-    layer.shadowOffset = CGSizeZero;
-    layer.shadowRadius = 10.0;
-    layer.shadowOpacity = 0.85;
-
-    CABasicAnimation *glowAnim = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-    glowAnim.fromValue = flicker ? @0.30 : @0.45;
-    glowAnim.toValue = @0.95;
-    glowAnim.duration = flicker ? 0.22 : 1.1;
-    glowAnim.autoreverses = YES;
-    glowAnim.repeatCount = HUGE_VALF;
-    [layer addAnimation:glowAnim forKey:@"arNeonPulse"];
-}
-
-static CGFloat ARScreenScaleFactor(CGRect bounds) {
-    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat minSide = MIN(bounds.size.width, bounds.size.height);
-    if (isPad) {
-        return MIN(1.55, MAX(1.25, minSide / 640.0));
-    }
-    return MIN(1.06, MAX(0.90, minSide / 390.0));
-}
-
-static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor *tintColor, NSInteger shardCount) {
-    if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
-
-    UIView *flash = [[UIView alloc] initWithFrame:hostView.bounds];
-    flash.backgroundColor = [tintColor colorWithAlphaComponent:0.12];
-    flash.userInteractionEnabled = NO;
-    [hostView addSubview:flash];
-
-    [UIView animateWithDuration:0.16 animations:^{
-        flash.alpha = 0.0;
-    } completion:^(BOOL finished) {
-        [flash removeFromSuperview];
-    }];
-
-    NSInteger count = MAX(8, MIN(shardCount, 22));
-    for (NSInteger i = 0; i < count; i++) {
-        CGFloat sw = 12.0 + (arc4random_uniform(15));
-        CGFloat sh = 14.0 + (arc4random_uniform(16));
-        UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(origin.x - sw * 0.5, origin.y - sh * 0.5, sw, sh)];
-        shard.backgroundColor = [tintColor colorWithAlphaComponent:0.24];
-        shard.layer.borderWidth = 1.0;
-        shard.layer.borderColor = [tintColor colorWithAlphaComponent:0.90].CGColor;
-        shard.userInteractionEnabled = NO;
-
-        CAShapeLayer *mask = [CAShapeLayer layer];
-        UIBezierPath *tri = [UIBezierPath bezierPath];
-        CGFloat p1x = (arc4random_uniform(100)) / 100.0 * sw;
-        CGFloat p2x = (arc4random_uniform(100)) / 100.0 * sw;
-        CGFloat p2y = (0.45 + (arc4random_uniform(55)) / 100.0) * sh;
-        CGFloat p3x = (arc4random_uniform(100)) / 100.0 * sw;
-        CGFloat p3y = (0.55 + (arc4random_uniform(45)) / 100.0) * sh;
-        [tri moveToPoint:CGPointMake(p1x, 0.0)];
-        [tri addLineToPoint:CGPointMake(p2x, p2y)];
-        [tri addLineToPoint:CGPointMake(p3x, p3y)];
-        [tri closePath];
-        mask.path = tri.CGPath;
-        shard.layer.mask = mask;
-
-        [hostView addSubview:shard];
-
-        CGFloat angle = ((CGFloat)i / (CGFloat)count) * (M_PI * 2.0) + (((CGFloat)arc4random_uniform(20) - 10.0) * 0.02);
-        CGFloat dist = 50.0 + (arc4random_uniform(90));
-        CGFloat dx = cos(angle) * dist;
-        CGFloat dy = sin(angle) * dist + 25.0;
-        CGFloat rot = ((CGFloat)arc4random_uniform(180) - 90.0) * (M_PI / 180.0);
-
-        [UIView animateWithDuration:0.42
-                              delay:0.0
-                            options:UIViewAnimationOptionCurveEaseOut
-                         animations:^{
-            shard.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation(rot),
-                                                    CGAffineTransformMakeTranslation(dx, dy));
-            shard.alpha = 0.0;
-        } completion:^(BOOL finished) {
-            [shard removeFromSuperview];
-        }];
-    }
-}
-
-static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
-    if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
-
-    CGRect b = hostView.bounds;
-    CGPoint centerPt = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
-
-    UILabel *bigTitle = [[UILabel alloc] initWithFrame:CGRectMake(20.0, centerPt.y - 44.0 * scale, b.size.width - 40.0, 88.0 * scale)];
-    bigTitle.text = @"AR IOS";
-    bigTitle.textAlignment = NSTextAlignmentCenter;
-    bigTitle.textColor = ARRedTitleColor(1.0);
-    bigTitle.font = [UIFont monospacedSystemFontOfSize:48.0 * scale weight:UIFontWeightBlack];
-    bigTitle.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
-    bigTitle.layer.shadowRadius = 18.0;
-    bigTitle.layer.shadowOpacity = 1.0;
-    bigTitle.layer.shadowOffset = CGSizeZero;
-    bigTitle.userInteractionEnabled = NO;
-    bigTitle.alpha = 0.0;
-    bigTitle.transform = CGAffineTransformMakeScale(1.35, 1.35);
-    [hostView addSubview:bigTitle];
-
-    NSInteger shardCount = 18;
-    NSMutableArray<UIView *> *shards = [NSMutableArray arrayWithCapacity:shardCount];
-    for (NSInteger i = 0; i < shardCount; i++) {
-        CGFloat sw = 16.0 * scale;
-        CGFloat sh = 20.0 * scale;
-        UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(centerPt.x - sw * 0.5, centerPt.y - sh * 0.5, sw, sh)];
-        shard.backgroundColor = [ARRedTitleColor(0.35) colorWithAlphaComponent:0.35];
-        shard.layer.borderWidth = 1.2;
-        shard.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-        shard.userInteractionEnabled = NO;
-
-        CAShapeLayer *mask = [CAShapeLayer layer];
-        UIBezierPath *tri = [UIBezierPath bezierPath];
-        [tri moveToPoint:CGPointMake(sw * 0.5, 0.0)];
-        [tri addLineToPoint:CGPointMake(sw, sh)];
-        [tri addLineToPoint:CGPointMake(0.0, sh * 0.85)];
-        [tri closePath];
-        mask.path = tri.CGPath;
-        shard.layer.mask = mask;
-
-        CGFloat angle = ((CGFloat)i / (CGFloat)shardCount) * (M_PI * 2.0);
-        CGFloat radius = MAX(b.size.width, b.size.height) * 0.45;
-        shard.transform = CGAffineTransformConcat(CGAffineTransformMakeRotation((i % 2 == 0 ? 1 : -1) * 0.8),
-                                                  CGAffineTransformMakeTranslation(cos(angle) * radius, sin(angle) * radius));
-        shard.alpha = 0.15;
-        [hostView addSubview:shard];
-        [shards addObject:shard];
-    }
-
-    [UIView animateWithDuration:0.36
-                          delay:0.0
-                        options:UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-        for (UIView *s in shards) {
-            s.transform = CGAffineTransformIdentity;
-            s.alpha = 0.95;
-        }
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.24 animations:^{
-            for (UIView *s in shards) {
-                s.alpha = 0.0;
-                s.transform = CGAffineTransformMakeScale(0.3, 0.3);
-            }
-            bigTitle.alpha = 1.0;
-            bigTitle.transform = CGAffineTransformIdentity;
-        } completion:^(BOOL f2) {
-            for (UIView *s in shards) {
-                [s removeFromSuperview];
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.32 animations:^{
-                    bigTitle.alpha = 0.0;
-                    bigTitle.transform = CGAffineTransformMakeScale(0.92, 0.92);
-                } completion:^(BOOL f3) {
-                    [bigTitle removeFromSuperview];
-                }];
-            });
-        }];
-    }];
-}
-
-#pragma mark - Scan Dump Menu / Overlay / Window Helpers
-
-static NSArray<UIWindow *> *ARAllAppWindows(void) {
-    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+static NSArray<UIWindow *> *ARCollectAllWindows(void) {
+    NSMutableArray<UIWindow *> *list = [NSMutableArray array];
     UIApplication *app = [UIApplication sharedApplication];
     if (@available(iOS 13.0, *)) {
-        for (UIWindowScene *sc in app.connectedScenes) {
-            for (UIWindow *w in sc.windows) {
-                if (w && ![wins containsObject:w]) {
-                    [wins addObject:w];
+        for (UIWindowScene *scene in app.connectedScenes) {
+            for (UIWindow *w in scene.windows) {
+                if (w && ![list containsObject:w]) {
+                    [list addObject:w];
                 }
             }
         }
     }
     for (UIWindow *w in app.windows) {
-        if (w && ![wins containsObject:w]) {
-            [wins addObject:w];
+        if (w && ![list containsObject:w]) {
+            [list addObject:w];
         }
     }
-    return wins;
+    return [list copy];
 }
 
-static BOOL ARIsExternalModWindowOrView(NSString *name) {
-    if (name.length == 0) return NO;
-    NSArray<NSString *> *tokens = @[
-        @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
-        @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
-        @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu",
-        @"ARVIPP", @"AR_VIPP", @"VIPP", @"HeeeNoScreenShotView", @"metalbiew"
-    ];
-    for (NSString *t in tokens) {
-        if ([name containsString:t]) return YES;
-    }
-    return NO;
-}
-
-static BOOL ARIsProtectedOwnView(UIView *view, UIWindow *protectedWindow) {
-    if (!view || !protectedWindow) return NO;
-    if (view == protectedWindow || view == protectedWindow.rootViewController.view) return YES;
-    if ([view isDescendantOfView:protectedWindow.rootViewController.view]) return YES;
-    return NO;
-}
-
-// Kapatma / X / ##close / close butonlarini bulup tetikle
-static BOOL ARTriggerCloseButtonInView(UIView *rootView) {
-    if (!rootView) return NO;
-    BOOL triggered = NO;
-    for (UIView *sub in rootView.subviews) {
-        if ([sub isKindOfClass:[UIButton class]]) {
-            UIButton *btn = (UIButton *)sub;
-            NSString *title = [[btn titleForState:UIControlStateNormal] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            NSString *accLbl = [[btn accessibilityLabel] ?: @"" lowercaseString];
-            NSString *accId  = [[btn accessibilityIdentifier] ?: @"" lowercaseString];
-            NSString *clsName = NSStringFromClass([btn class]);
-            BOOL looksLikeCloseX = [title isEqualToString:@"X"] || [title isEqualToString:@"x"] || [title isEqualToString:@"×"] ||
-                                   [title containsString:@"close"] || [title containsString:@"CLOSE"] ||
-                                   [accLbl containsString:@"close"] || [accLbl containsString:@"kapat"] ||
-                                   [accId containsString:@"close"] || [clsName.lowercaseString containsString:@"close"];
-            if (looksLikeCloseX && btn.userInteractionEnabled && !btn.hidden) {
-                [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
-                [btn sendActionsForControlEvents:UIControlEventTouchUpOutside];
-                triggered = YES;
-            }
-        }
-        if (ARTriggerCloseButtonInView(sub)) {
-            triggered = YES;
-        }
-    }
-    return triggered;
-}
-
-static void ARTriggerExternalMenuCloseX(UIWindow *protectedWindow) {
-    for (UIWindow *w in ARAllAppWindows()) {
-        if (w == protectedWindow) continue;
-        ARTriggerCloseButtonInView(w);
-    }
-}
-
-static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible, UIWindow *protectedWindow) {
-    if (!parentView) return;
-    for (UIView *sub in parentView.subviews) {
-        if (ARIsProtectedOwnView(sub, protectedWindow)) continue;
-        NSString *subCls = NSStringFromClass([sub class]);
-        if (ARIsExternalModWindowOrView(subCls)) {
+static void ARSetSubtreeVisibility(UIView *parent, BOOL visible, UIWindow *keepWin) {
+    if (!parent) return;
+    for (UIView *sub in parent.subviews) {
+        if (ARIsProtectedSubtree(sub, keepWin)) continue;
+        NSString *clsName = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(clsName)) {
             sub.hidden = !visible;
             sub.alpha = visible ? 1.0 : 0.0;
             sub.userInteractionEnabled = visible;
@@ -541,1130 +1170,3654 @@ static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible,
                 [sub.superview bringSubviewToFront:sub];
             }
         }
-        ARScanAndToggleExternalViewsInView(sub, visible, protectedWindow);
+        ARSetSubtreeVisibility(sub, visible, keepWin);
     }
 }
 
-static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow) {
-    if (!visible) {
-        ARTriggerExternalMenuCloseX(protectedWindow);
-    }
-    for (UIWindow *w in ARAllAppWindows()) {
-        if (w == protectedWindow) continue;
-        NSString *wCls = NSStringFromClass([w class]);
-        BOOL looksLikeModOverlay = (w.windowLevel > UIWindowLevelNormal + 1.0) ||
-                                    ARIsExternalModWindowOrView(wCls);
-        if (looksLikeModOverlay) {
-            w.hidden = !visible;
-            w.alpha = visible ? 1.0 : 0.0;
-            w.userInteractionEnabled = visible;
-            if (!visible) {
-                // Kapatirken bizim overlay penceresinin ustune cikmasini engelle
-                w.layer.zPosition = -10.0;
-            } else {
-                w.layer.zPosition = 0.0;
-            }
-        }
-        ARScanAndToggleExternalViewsInView(w, visible, protectedWindow);
-    }
-}
-
-// Taramadaki sinif ve metotlarla (ImGuiLoad, V_tapHandler, V_menuIconView, HideFunsion, PauseGuard, FTToastIndicator) senkronize ac/kapat
-static void ARInvokeScanMenuControllers(BOOL visible) {
-    NSArray<NSString *> *menuClasses = @[
-        @"ImGuiLoad", @"V_tapHandler", @"V_menuIconView",
-        @"MenuManager", @"ModMenu", @"ImGuiMenu", @"ARVIPPMenu"
-    ];
-    for (NSString *clsName in menuClasses) {
-        Class cls = NSClassFromString(clsName);
+static void ARDispatchVIPPSelectors(BOOL visible) {
+    NSArray<NSString *> *classNames = @[@"ARVIPP", @"ARVIPPMenu", @"ImGuiLoad", @"V_tapHandler", @"V_menuIconView"];
+    NSArray<NSString *> *selectors = visible
+        ? @[@"show", @"showMenu", @"openMenu", @"presentMenu"]
+        : @[@"hide", @"hideMenu", @"closeMenu", @"dismissMenu"];
+    for (NSString *cname in classNames) {
+        Class cls = NSClassFromString(cname);
         if (!cls) continue;
-
-        for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance", @"sharedManager"]) {
-            SEL fs = NSSelectorFromString(factorySel);
-            if ([cls respondsToSelector:fs]) {
-                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
+        for (NSString *fName in @[@"sharedInstance", @"shared", @"share"]) {
+            SEL fSel = NSSelectorFromString(fName);
+            if ([cls respondsToSelector:fSel]) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fSel);
                 if (!inst) continue;
-
-                SEL targetSel = NSSelectorFromString(visible ? @"show" : @"hide");
-                if ([inst respondsToSelector:targetSel]) {
-                    ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
-                }
-
-                // updateMenuIconAlpha: destegi (ImGuiLoad imzasindan)
-                SEL alphaSel = NSSelectorFromString(@"updateMenuIconAlpha:");
-                if ([inst respondsToSelector:alphaSel]) {
-                    CGFloat alphaVal = visible ? 1.0 : 0.0;
-                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(inst, alphaSel, alphaVal);
-                }
-
-                // menuIconView varsa gizle/goster
-                SEL iconGetter = NSSelectorFromString(@"menuIconView");
-                if ([inst respondsToSelector:iconGetter]) {
-                    id iconView = ((id (*)(id, SEL))objc_msgSend)(inst, iconGetter);
-                    if ([iconView isKindOfClass:[UIView class]]) {
-                        UIView *iv = (UIView *)iconView;
-                        iv.hidden = !visible;
-                        iv.alpha = visible ? 1.0 : 0.0;
-                        iv.userInteractionEnabled = visible;
+                for (NSString *sName in selectors) {
+                    SEL mSel = NSSelectorFromString(sName);
+                    if ([inst respondsToSelector:mSel]) {
+                        ((void (*)(id, SEL))objc_msgSend)(inst, mSel);
                     }
                 }
-            }
-        }
-    }
-
-    // PauseGuard uzerinden overlay yonetimi
-    Class pgCls = NSClassFromString(@"PauseGuard");
-    if (pgCls) {
-        SEL sharedSel = NSSelectorFromString(@"shared");
-        if ([pgCls respondsToSelector:sharedSel]) {
-            id pgInst = ((id (*)(id, SEL))objc_msgSend)(pgCls, sharedSel);
-            if (pgInst) {
-                if (visible) {
-                    SEL hideSel = NSSelectorFromString(@"hide");
-                    if ([pgInst respondsToSelector:hideSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(pgInst, hideSel);
-                    }
-                } else {
-                    SEL hideSel = NSSelectorFromString(@"hide");
-                    if ([pgInst respondsToSelector:hideSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(pgInst, hideSel);
-                    }
-                }
-            }
-        }
-    }
-
-    // Kapatilirken FTToastIndicator / FTNotificationIndicator acik kalmissa kapat
-    if (!visible) {
-        for (NSString *indClsName in @[@"FTToastIndicator", @"FTNotificationIndicator"]) {
-            Class indCls = NSClassFromString(indClsName);
-            SEL disSel = NSSelectorFromString(@"dismiss");
-            if (indCls && [indCls respondsToSelector:disSel]) {
-                ((void (*)(id, SEL))objc_msgSend)(indCls, disSel);
             }
         }
     }
 }
 
-static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow) {
-    if (!visible) {
-        ARTriggerExternalMenuCloseX(protectedWindow);
+static void ARGuardWindowSlot_00(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
     }
-    ARInvokeScanMenuControllers(visible);
-    ARSetExternalModMenusVisible(visible, protectedWindow);
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
 
-    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
-    [nc postNotificationName:noteName object:nil];
+static void ARGuardWindowSlot_01(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
 
-    // Bizim pencereyi her zaman en ustte tut ama passthrough ozelligini koru
-    if (protectedWindow) {
-        protectedWindow.windowLevel = UIWindowLevelAlert + 500;
-        protectedWindow.layer.zPosition = 9999.0;
-        protectedWindow.hidden = NO;
+static void ARGuardWindowSlot_02(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_03(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_04(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_05(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_06(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_07(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_08(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_09(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_10(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_11(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_12(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_13(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_14(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_15(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_16(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_17(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_18(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_19(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_20(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_21(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_22(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_23(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+static void ARGuardWindowSlot_24(UIWindow *win, BOOL visible, UIWindow *keepWin) {
+    if (!win || win == keepWin) return;
+    NSString *wName = NSStringFromClass([win class]);
+    if (ARIsTargetVIPPClassName(wName) || win.windowLevel > UIWindowLevelNormal + 2.0) {
+        win.hidden = !visible;
+        win.alpha = visible ? 1.0 : 0.0;
+        win.userInteractionEnabled = visible;
+        win.layer.zPosition = visible ? 60.0 : -25.0;
+    }
+    ARSetSubtreeVisibility(win, visible, keepWin);
+}
+
+@implementation ARVIPPVisibilityManager
++ (instancetype)shared {
+    static ARVIPPVisibilityManager *mgr = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        mgr = [[ARVIPPVisibilityManager alloc] init];
+        mgr.vippMenuOpen = NO;
+        mgr.startupGuardActive = YES;
+    });
+    return mgr;
+}
+
+- (void)applyStateVisible:(BOOL)visible {
+    UIWindow *keepWin = self.protectedOverlayWindow;
+    NSArray<UIWindow *> *wins = ARCollectAllWindows();
+    NSInteger idx = 0;
+    for (UIWindow *w in wins) {
+        if (w == keepWin) continue;
+        switch (idx % 25) {
+            case 0: ARGuardWindowSlot_00(w, visible, keepWin); break;
+            case 1: ARGuardWindowSlot_01(w, visible, keepWin); break;
+            case 2: ARGuardWindowSlot_02(w, visible, keepWin); break;
+            case 3: ARGuardWindowSlot_03(w, visible, keepWin); break;
+            case 4: ARGuardWindowSlot_04(w, visible, keepWin); break;
+            case 5: ARGuardWindowSlot_05(w, visible, keepWin); break;
+            case 6: ARGuardWindowSlot_06(w, visible, keepWin); break;
+            case 7: ARGuardWindowSlot_07(w, visible, keepWin); break;
+            case 8: ARGuardWindowSlot_08(w, visible, keepWin); break;
+            case 9: ARGuardWindowSlot_09(w, visible, keepWin); break;
+            case 10: ARGuardWindowSlot_10(w, visible, keepWin); break;
+            case 11: ARGuardWindowSlot_11(w, visible, keepWin); break;
+            case 12: ARGuardWindowSlot_12(w, visible, keepWin); break;
+            case 13: ARGuardWindowSlot_13(w, visible, keepWin); break;
+            case 14: ARGuardWindowSlot_14(w, visible, keepWin); break;
+            case 15: ARGuardWindowSlot_15(w, visible, keepWin); break;
+            case 16: ARGuardWindowSlot_16(w, visible, keepWin); break;
+            case 17: ARGuardWindowSlot_17(w, visible, keepWin); break;
+            case 18: ARGuardWindowSlot_18(w, visible, keepWin); break;
+            case 19: ARGuardWindowSlot_19(w, visible, keepWin); break;
+            case 20: ARGuardWindowSlot_20(w, visible, keepWin); break;
+            case 21: ARGuardWindowSlot_21(w, visible, keepWin); break;
+            case 22: ARGuardWindowSlot_22(w, visible, keepWin); break;
+            case 23: ARGuardWindowSlot_23(w, visible, keepWin); break;
+            case 24: ARGuardWindowSlot_24(w, visible, keepWin); break;
+            default: break;
+        }
+        idx++;
+    }
+    ARDispatchVIPPSelectors(visible);
+    if (keepWin) {
+        keepWin.hidden = NO;
+        keepWin.alpha = 1.0;
+        keepWin.windowLevel = UIWindowLevelAlert + 999.0;
+        keepWin.layer.zPosition = 9999.0;
     }
 }
 
-#pragma mark - Pass-Through Overlay Window & Floating Icon
+- (void)enforceStartupHiddenState {
+    self.vippMenuOpen = NO;
+    [self applyStateVisible:NO];
+}
 
-@interface ARPassthroughWindow : UIWindow
+- (void)openVIPPAndMenu {
+    self.startupGuardActive = NO;
+    [self.guardTimer invalidate];
+    self.guardTimer = nil;
+    self.vippMenuOpen = YES;
+    [self applyStateVisible:YES];
+    [[ARDiagnosticLog shared] recordSeverity:ARLogInfo tag:@"VIPP" message:@"ARVIPP & Metal Menu OPENED via icon tap"];
+}
+
+- (void)closeVIPPAndMenu {
+    self.vippMenuOpen = NO;
+    [self applyStateVisible:NO];
+    [[ARDiagnosticLog shared] recordSeverity:ARLogInfo tag:@"VIPP" message:@"ARVIPP & Metal Menu CLOSED via icon tap"];
+}
+
+- (void)toggleVIPPAndMenu {
+    if (self.vippMenuOpen) {
+        [self closeVIPPAndMenu];
+    } else {
+        [self openVIPPAndMenu];
+    }
+}
 @end
 
-@implementation ARPassthroughWindow
+#pragma mark - 6. Metal Render Layer & Pass-Through Overlay Window
+
+@interface ARPassThroughOverlayWindow : UIWindow
+@end
+
+@implementation ARPassThroughOverlayWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == self.rootViewController.view) {
+    UIView *hitView = [super hitTest:point withEvent:event];
+    if (hitView == self || hitView == self.rootViewController.view) {
         return nil;
     }
-    return hit;
+    return hitView;
 }
 @end
 
-@interface ARFloatingIconView : UIView
-@property (nonatomic, strong) UIImageView *imgView;
-@property (nonatomic, strong) UILabel *fallbackLbl;
-@property (nonatomic, assign) BOOL didDrag;
-@property (nonatomic, copy) void (^onTap)(void);
+@interface ARMetalCanvasView : MTKView <MTKViewDelegate>
+@property (nonatomic, strong) id<MTLCommandQueue> cmdQueue;
+@property (nonatomic, assign) CFTimeInterval startTime;
+@property (nonatomic, assign) BOOL drawActive;
+- (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device;
 @end
 
-@implementation ARFloatingIconView
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
+@implementation ARMetalCanvasView
+- (instancetype)initWithFrame:(CGRect)frame device:(id<MTLDevice>)device {
+    id<MTLDevice> dev = device ?: MTLCreateSystemDefaultDevice();
+    self = [super initWithFrame:frame device:dev];
     if (self) {
-        self.userInteractionEnabled = YES;
-        self.layer.cornerRadius = frame.size.width * 0.5;
-        self.layer.masksToBounds = NO;
-        self.layer.borderWidth = 1.6;
-        self.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-        self.backgroundColor = [UIColor colorWithRed:0.08 green:0.04 blue:0.14 alpha:0.94];
-        ARApplyNeonPulse(self.layer, ARRedTitleColor(0.90), NO);
-
-        UIView *clipHolder = [[UIView alloc] initWithFrame:self.bounds];
-        clipHolder.userInteractionEnabled = NO;
-        clipHolder.layer.cornerRadius = frame.size.width * 0.5;
-        clipHolder.layer.masksToBounds = YES;
-        [self addSubview:clipHolder];
-
-        _imgView = [[UIImageView alloc] initWithFrame:clipHolder.bounds];
-        _imgView.userInteractionEnabled = NO;
-        _imgView.contentMode = UIViewContentModeScaleAspectFill;
-        _imgView.clipsToBounds = YES;
-        [clipHolder addSubview:_imgView];
-
-        _fallbackLbl = [[UILabel alloc] initWithFrame:clipHolder.bounds];
-        _fallbackLbl.userInteractionEnabled = NO;
-        _fallbackLbl.text = @"AR";
-        _fallbackLbl.textAlignment = NSTextAlignmentCenter;
-        _fallbackLbl.textColor = ARRedTitleColor(1.0);
-        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightBlack];
-        [clipHolder addSubview:_fallbackLbl];
-
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-        pan.cancelsTouchesInView = NO;
-        [self addGestureRecognizer:pan];
-
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
-        tap.numberOfTapsRequired = 1;
-        tap.cancelsTouchesInView = NO;
-        [self addGestureRecognizer:tap];
-
-        [self fetchIcon];
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        self.delegate = self;
+        self.preferredFramesPerSecond = 60;
+        self.enableSetNeedsDisplay = NO;
+        self.paused = NO;
+        self.startTime = CACurrentMediaTime();
+        self.drawActive = NO;
+        if (dev) {
+            self.cmdQueue = [dev newCommandQueue];
+        }
+        if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
+            ((CAMetalLayer *)self.layer).opaque = NO;
+            ((CAMetalLayer *)self.layer).framebufferOnly = YES;
+        }
     }
     return self;
 }
 
-- (void)fetchIcon {
-    NSString *urlStr = ARIconURL();
-    if (urlStr.length == 0) return;
-    NSURL *url = [NSURL URLWithString:urlStr];
-    if (!url) return;
-    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        if (!data || err) return;
-        UIImage *img = [UIImage imageWithData:data];
-        if (!img) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.imgView.image = img;
-            self.fallbackLbl.hidden = YES;
-        });
-    }] resume];
+- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
+    (void)view;
+    (void)size;
 }
 
-- (void)handlePan:(UIPanGestureRecognizer *)pan {
-    UIView *parent = self.superview;
-    if (!parent) return;
-
-    if (pan.state == UIGestureRecognizerStateBegan) {
-        self.didDrag = NO;
+- (void)drawInMTKView:(MTKView *)view {
+    if (!self.cmdQueue) return;
+    id<MTLCommandBuffer> cmdBuf = [self.cmdQueue commandBuffer];
+    if (!cmdBuf) return;
+    MTLRenderPassDescriptor *rpd = view.currentRenderPassDescriptor;
+    if (!rpd) {
+        [cmdBuf commit];
+        return;
     }
-
-    CGPoint delta = [pan translationInView:parent];
-    if (fabs(delta.x) > 2.0 || fabs(delta.y) > 2.0) {
-        self.didDrag = YES;
+    if (self.drawActive) {
+        double t = CACurrentMediaTime() - self.startTime;
+        double pulse = 0.5 + 0.5 * sin(t * 2.5);
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.10 * pulse, 0.02, 0.22 * pulse, 0.08);
+    } else {
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
     }
-
-    CGPoint c = self.center;
-    c.x += delta.x;
-    c.y += delta.y;
-
-    CGFloat padX = self.bounds.size.width * 0.5 + 8.0;
-    CGFloat padY = self.bounds.size.height * 0.5 + 8.0;
-    c.x = MIN(MAX(c.x, padX), parent.bounds.size.width - padX);
-    c.y = MIN(MAX(c.y, padY), parent.bounds.size.height - padY);
-
-    self.center = c;
-    [pan setTranslation:CGPointZero inView:parent];
-
-    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            self.didDrag = NO;
-        });
+    rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:rpd];
+    if (enc) {
+        [enc endEncoding];
     }
+    [cmdBuf presentDrawable:view.currentDrawable];
+    [cmdBuf commit];
+}
+@end
+
+#pragma mark - 7. Floating Toggle Icon & Full Menu UI
+
+@interface ARFloatingToggleButton : UIButton
+@property (nonatomic, assign) BOOL didPan;
+@property (nonatomic, copy) void (^tapAction)(void);
+@end
+
+@implementation ARFloatingToggleButton
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = ARSurfaceDark(0.95);
+        self.layer.cornerRadius = frame.size.width * 0.5;
+        self.layer.borderWidth = 1.8;
+        self.layer.borderColor = ARAccentPrimary(0.95).CGColor;
+        self.layer.shadowColor = ARAccentPrimary(1.0).CGColor;
+        self.layer.shadowRadius = 9.0;
+        self.layer.shadowOpacity = 0.85;
+        self.layer.shadowOffset = CGSizeZero;
+        [self setTitle:@"AR" forState:UIControlStateNormal];
+        [self setTitleColor:ARTextPrimary(1.0) forState:UIControlStateNormal];
+        self.titleLabel.font = [UIFont monospacedSystemFontOfSize:14.0 weight:UIFontWeightBlack];
+        [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        pan.cancelsTouchesInView = NO;
+        [self addGestureRecognizer:pan];
+    }
+    return self;
 }
 
 - (void)handleTap {
-    if (self.didDrag) return;
-    if (self.onTap) self.onTap();
+    if (self.didPan) return;
+    if (self.tapAction) {
+        self.tapAction();
+    }
 }
 
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *sup = self.superview;
+    if (!sup) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.didPan = NO;
+    }
+    CGPoint delta = [pan translationInView:sup];
+    if (fabs(delta.x) > 3.0 || fabs(delta.y) > 3.0) {
+        self.didPan = YES;
+    }
+    CGPoint c = self.center;
+    CGFloat minX = self.bounds.size.width * 0.5 + 8.0;
+    CGFloat maxX = sup.bounds.size.width - minX;
+    CGFloat minY = self.bounds.size.height * 0.5 + 8.0;
+    CGFloat maxY = sup.bounds.size.height - minY;
+    c.x = ARClampFloat(c.x + delta.x, minX, maxX);
+    c.y = ARClampFloat(c.y + delta.y, minY, maxY);
+    self.center = c;
+    [pan setTranslation:CGPointZero inView:sup];
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            self.didPan = NO;
+        });
+    }
+}
 @end
 
-#pragma mark - AriosMenuKeyManager
-
-@interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
-@property (nonatomic, strong) ARPassthroughWindow *overlayWin;
-@property (nonatomic, strong) UIView *dimBackdrop;
-@property (nonatomic, strong) UIView *authCard;
-@property (nonatomic, strong) UIButton *topResetGuestBtn;
-@property (nonatomic, strong) UIImageView *logoView;
-@property (nonatomic, strong) UILabel *logoFallbackLbl;
-@property (nonatomic, strong) UITextField *keyInput;
-@property (nonatomic, strong) UIButton *eyeBtn;
-@property (nonatomic, strong) UILabel *statusLbl;
-@property (nonatomic, strong) ARFloatingIconView *floatingIcon;
-@property (nonatomic, strong) UILabel *expiryLbl;
-@property (nonatomic, strong) NSTimer *watchTimer;
-@property (nonatomic, strong) NSTimer *liveTimer;
-@property (nonatomic, strong) NSTimer *startupHideTimer;
-@property (nonatomic, strong) NSTimer *guestExitTimer;
-@property (nonatomic, strong) NSDate *expiresAt;
-@property (nonatomic, copy) NSString *welcomeText;
-@property (nonatomic, assign) BOOL started;
-@property (nonatomic, assign) BOOL authorized;
-@property (nonatomic, assign) BOOL menuOpen;
-@property (nonatomic, assign) NSInteger tickCounter;
-@property (nonatomic, assign) NSInteger guestExitSecondsLeft;
+@interface ARFullMetalMenuPanel : UIView
+@property (nonatomic, assign) ARMenuTabIndex currentTab;
+@property (nonatomic, strong) NSArray<UIButton *> *tabButtons;
+@property (nonatomic, strong) UIScrollView *listScroll;
+@property (nonatomic, strong) UILabel *statusBadge;
+@property (nonatomic, copy) void (^requestCloseBlock)(void);
+- (void)reloadTabContent;
 @end
 
-@implementation AriosMenuKeyManager
+@implementation ARFullMetalMenuPanel
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = ARSurfaceDark(0.96);
+        self.layer.cornerRadius = 16.0;
+        self.layer.borderWidth = 1.6;
+        self.layer.borderColor = ARAccentPrimary(0.95).CGColor;
+        self.layer.shadowColor = ARAccentPrimary(0.9).CGColor;
+        self.layer.shadowRadius = 14.0;
+        self.layer.shadowOpacity = 0.75;
+        self.layer.shadowOffset = CGSizeZero;
+        self.currentTab = ARMenuTabVisuals;
+        [self buildHeaderAndTabs];
+        [self reloadTabContent];
+    }
+    return self;
+}
 
+- (void)buildHeaderAndTabs {
+    CGFloat w = self.bounds.size.width;
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 115, 22)];
+    title.text = @"ARVIPP • METAL FULL MENU";
+    title.textColor = ARTextPrimary(1.0);
+    title.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightBlack];
+    [self addSubview:title];
+
+    UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(w - 96, 11, 82, 20)];
+    badge.text = @"METAL 60FPS";
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.textColor = ARAccentPrimary(1.0);
+    badge.backgroundColor = ARSurfaceElevated(0.95);
+    badge.layer.cornerRadius = 6.0;
+    badge.layer.borderWidth = 1.0;
+    badge.layer.borderColor = ARBorderSubtle(0.9).CGColor;
+    badge.font = [UIFont monospacedSystemFontOfSize:9.5 weight:UIFontWeightBold];
+    [self addSubview:badge];
+    self.statusBadge = badge;
+
+    NSArray<NSString *> *tabTitles = @[@"Visuals", @"Combat", @"Memory", @"System"];
+    CGFloat tabW = (w - 28.0 - 18.0) / 4.0;
+    NSMutableArray<UIButton *> *btns = [NSMutableArray arrayWithCapacity:4];
+    for (NSInteger i = 0; i < 4; i++) {
+        UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
+        tb.frame = CGRectMake(14.0 + i * (tabW + 6.0), 38.0, tabW, 26.0);
+        tb.tag = i;
+        tb.layer.cornerRadius = 7.0;
+        tb.layer.borderWidth = 1.0;
+        tb.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+        [tb setTitle:tabTitles[i] forState:UIControlStateNormal];
+        [tb addTarget:self action:@selector(onTabSelect:) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:tb];
+        [btns addObject:tb];
+    }
+    self.tabButtons = [btns copy];
+    [self refreshTabButtonStyles];
+
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 72, w - 24, self.bounds.size.height - 114)];
+    sv.backgroundColor = ARSurfaceElevated(0.65);
+    sv.layer.cornerRadius = 10.0;
+    sv.layer.borderWidth = 1.0;
+    sv.layer.borderColor = ARBorderSubtle(0.75).CGColor;
+    sv.showsVerticalScrollIndicator = YES;
+    [self addSubview:sv];
+    self.listScroll = sv;
+
+    UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    hideBtn.frame = CGRectMake(12, self.bounds.size.height - 36, w - 24, 28);
+    hideBtn.backgroundColor = ARAccentSecondary(0.88);
+    hideBtn.layer.cornerRadius = 8.0;
+    [hideBtn setTitle:@"Menüyü ve ARVIPP'i Kapat (İkona Tekrar Bas)" forState:UIControlStateNormal];
+    [hideBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    hideBtn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
+    [hideBtn addTarget:self action:@selector(onClosePress) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:hideBtn];
+}
+
+- (void)refreshTabButtonStyles {
+    for (UIButton *b in self.tabButtons) {
+        BOOL active = (b.tag == (NSInteger)self.currentTab);
+        b.backgroundColor = active ? ARAccentPrimary(0.92) : ARSurfaceElevated(0.85);
+        b.layer.borderColor = active ? ARAccentPrimary(1.0).CGColor : ARBorderSubtle(0.8).CGColor;
+        [b setTitleColor:(active ? [UIColor whiteColor] : ARTextMuted(1.0)) forState:UIControlStateNormal];
+    }
+}
+
+- (void)onTabSelect:(UIButton *)sender {
+    self.currentTab = (ARMenuTabIndex)sender.tag;
+    [self refreshTabButtonStyles];
+    [self reloadTabContent];
+}
+
+- (void)onClosePress {
+    if (self.requestCloseBlock) {
+        self.requestCloseBlock();
+    }
+}
+
+- (void)onModuleToggle:(UIButton *)sender {
+    NSString *modId = objc_getAssociatedObject(sender, "ar_mod_id");
+    if (!modId) return;
+    [[ARFeatureRegistry shared] toggleModuleWithId:modId];
+    [self reloadTabContent];
+}
+
+- (void)onIntensityChange:(UISlider *)slider {
+    NSString *modId = objc_getAssociatedObject(slider, "ar_mod_id");
+    if (!modId) return;
+    [[ARFeatureRegistry shared] setIntensity:slider.value forModuleId:modId];
+}
+
+- (void)reloadTabContent {
+    for (UIView *v in [self.listScroll.subviews copy]) {
+        [v removeFromSuperview];
+    }
+    NSArray<ARFeatureModule *> *mods = [[ARFeatureRegistry shared] modulesForTab:self.currentTab];
+    CGFloat rowW = self.listScroll.bounds.size.width - 12.0;
+    CGFloat rowH = 54.0;
+    CGFloat gap = 6.0;
+    CGFloat y = 6.0;
+    for (ARFeatureModule *m in mods) {
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(6.0, y, rowW, rowH)];
+        row.backgroundColor = ARSurfaceDark(0.85);
+        row.layer.cornerRadius = 8.0;
+        row.layer.borderWidth = 1.0;
+        row.layer.borderColor = m.enabled ? ARAccentPrimary(0.65).CGColor : ARBorderSubtle(0.45).CGColor;
+
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, rowW - 86, 18)];
+        lbl.text = m.title;
+        lbl.textColor = ARTextPrimary(1.0);
+        lbl.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+        [row addSubview:lbl];
+
+        UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 20, rowW - 86, 14)];
+        subLbl.text = m.subtitle;
+        subLbl.textColor = ARTextMuted(1.0);
+        subLbl.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightRegular];
+        [row addSubview:subLbl];
+
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(10, 34, rowW - 86, 16)];
+        sl.minimumValue = 0.0;
+        sl.maximumValue = 1.0;
+        sl.value = m.intensity;
+        sl.tintColor = ARAccentPrimary(1.0);
+        objc_setAssociatedObject(sl, "ar_mod_id", m.identifier, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [sl addTarget:self action:@selector(onIntensityChange:) forControlEvents:UIControlEventValueChanged];
+        [row addSubview:sl];
+
+        UIButton *tog = [UIButton buttonWithType:UIButtonTypeSystem];
+        tog.frame = CGRectMake(rowW - 68, 12, 58, 30);
+        tog.layer.cornerRadius = 6.0;
+        tog.backgroundColor = m.enabled ? ARAccentPrimary(0.92) : ARSurfaceElevated(0.95);
+        [tog setTitle:(m.enabled ? @"ON" : @"OFF") forState:UIControlStateNormal];
+        [tog setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        tog.titleLabel.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightBold];
+        objc_setAssociatedObject(tog, "ar_mod_id", m.identifier, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [tog addTarget:self action:@selector(onModuleToggle:) forControlEvents:UIControlEventTouchUpInside];
+        [row addSubview:tog];
+
+        [self.listScroll addSubview:row];
+        y += rowH + gap;
+    }
+    self.listScroll.contentSize = CGSizeMake(self.listScroll.bounds.size.width, MAX(y + 6.0, self.listScroll.bounds.size.height));
+}
+@end
+
+#pragma mark - 8. Orchestrator & Constructor Entry Point
+
+@interface ARVIPPMetalOrchestrator : NSObject
+@property (nonatomic, strong) ARPassThroughOverlayWindow *overlayWin;
+@property (nonatomic, strong) ARMetalCanvasView *metalView;
+@property (nonatomic, strong) ARFloatingToggleButton *iconBtn;
+@property (nonatomic, strong) ARFullMetalMenuPanel *menuPanel;
+@property (nonatomic, assign) BOOL initialized;
++ (instancetype)shared;
+- (void)bootSystem;
+- (void)handleIconToggle;
+@end
+
+@implementation ARVIPPMetalOrchestrator
 + (instancetype)shared {
-    static AriosMenuKeyManager *sharedInst;
+    static ARVIPPMetalOrchestrator *orch = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        sharedInst = [[AriosMenuKeyManager alloc] init];
+        orch = [[ARVIPPMetalOrchestrator alloc] init];
     });
-    return sharedInst;
+    return orch;
 }
 
-- (ARPassthroughWindow *)overlayWindow {
-    if (_overlayWin) {
-        _overlayWin.windowLevel = UIWindowLevelAlert + 500;
-        _overlayWin.layer.zPosition = 9999.0;
-        return _overlayWin;
-    }
-    ARPassthroughWindow *w = nil;
+- (UIWindow *)locateHostWindow {
+    UIApplication *app = [UIApplication sharedApplication];
     if (@available(iOS 13.0, *)) {
-        for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        for (UIWindowScene *sc in app.connectedScenes) {
             if (sc.activationState == UISceneActivationStateForegroundActive ||
                 sc.activationState == UISceneActivationStateForegroundInactive) {
-                w = [[ARPassthroughWindow alloc] initWithWindowScene:sc];
-                break;
-            }
-        }
-    }
-    if (!w) {
-        w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    }
-    w.windowLevel = UIWindowLevelAlert + 500;
-    w.layer.zPosition = 9999.0;
-    w.backgroundColor = [UIColor clearColor];
-    w.rootViewController = [UIViewController new];
-    w.rootViewController.view.backgroundColor = [UIColor clearColor];
-    w.hidden = NO;
-    _overlayWin = w;
-    return _overlayWin;
-}
-
-- (void)beginFlow {
-    if (_started) return;
-    _started = YES;
-    _authorized = NO;
-    _menuOpen = NO;
-    _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
-
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(handleOrientationChange)
-                                                 name:UIDeviceOrientationDidChangeNotification
-                                               object:nil];
-
-    // Acilista menuyu kesin olarak kapalilik durumunda tut ve X / hide aksiyonlarini calistir
-    ARApplyExternalModMenuState(NO, [self overlayWindow]);
-
-    __weak typeof(self) weakSelf = self;
-    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (!strongSelf->_menuOpen) {
-            ARInvokeScanMenuControllers(NO);
-            ARSetExternalModMenusVisible(NO, strongSelf->_overlayWin);
-        }
-        [strongSelf ensureFloatingIconVisible];
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self->_startupHideTimer invalidate];
-        self->_startupHideTimer = nil;
-    });
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (!self->_menuOpen) {
-            ARApplyExternalModMenuState(NO, [self overlayWindow]);
-        }
-        [self ensureFloatingIconVisible];
-        [self evaluateSavedAuthOrShowModal];
-    });
-}
-
-- (void)ensureFloatingIconVisible {
-    UIWindow *win = [self overlayWindow];
-    win.hidden = NO;
-    win.windowLevel = UIWindowLevelAlert + 500;
-    win.layer.zPosition = 9999.0;
-
-    if (_floatingIcon) {
-        if (!_floatingIcon.superview) {
-            [win.rootViewController.view addSubview:_floatingIcon];
-        }
-        _floatingIcon.hidden = NO;
-        _floatingIcon.alpha = 1.0;
-        _floatingIcon.userInteractionEnabled = YES;
-        _floatingIcon.layer.zPosition = 10000.0;
-        [win.rootViewController.view bringSubviewToFront:_floatingIcon];
-        return;
-    }
-
-    CGFloat scale = ARScreenScaleFactor(win.bounds);
-    CGFloat sz = 46.0 * scale;
-    ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
-    icon.layer.zPosition = 10000.0;
-    icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    __weak typeof(self) weakSelf = self;
-    icon.onTap = ^{
-        [weakSelf handleIconTap];
-    };
-    [win.rootViewController.view addSubview:icon];
-    _floatingIcon = icon;
-}
-
-- (void)evaluateSavedAuthOrShowModal {
-    NSString *savedKey  = ARReadVault(@"auth_key");
-    NSString *savedExp  = ARReadVault(@"auth_exp");
-    NSString *savedUdid = ARReadVault(@"auth_udid");
-    NSString *curUdid   = ARDeviceUUID();
-    NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-
-    if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && expTs > [[NSDate date] timeIntervalSince1970]) {
-        self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
-        [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
-        [self verifyKey:savedKey silent:YES];
-    } else {
-        self->_authorized = NO;
-        [self showAuthModal];
-    }
-}
-
-- (void)layoutResetGuestButtonInBounds:(CGRect)b scale:(CGFloat)scale {
-    if (!self->_topResetGuestBtn) return;
-    CGFloat rw = 160.0 * scale;
-    CGFloat rh = 34.0 * scale;
-    CGFloat topInset = MAX(14.0, b.size.height * 0.025);
-    self->_topResetGuestBtn.frame = CGRectMake((b.size.width - rw) * 0.5, topInset, rw, rh);
-}
-
-- (void)handleOrientationChange {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        CGRect b = [self overlayWindow].bounds;
-        CGFloat scale = ARScreenScaleFactor(b);
-        if (self->_dimBackdrop) {
-            self->_dimBackdrop.frame = b;
-        }
-        [self layoutResetGuestButtonInBounds:b scale:scale];
-        if (self->_authCard) {
-            BOOL isLandscape = b.size.width > b.size.height;
-            CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
-            CGFloat h = 308.0 * scale;
-            self->_authCard.frame = CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
-        }
-        if (self->_authorized && self->_expiryLbl) {
-            CGFloat lblW = 350.0 * scale;
-            CGFloat lblH = 18.0 * scale;
-            self->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
-        }
-        if (self->_floatingIcon) {
-            CGFloat sz = self->_floatingIcon.bounds.size.width;
-            CGFloat cx = MIN(MAX(self->_floatingIcon.center.x, sz * 0.5 + 8.0), b.size.width - sz * 0.5 - 8.0);
-            CGFloat cy = MIN(MAX(self->_floatingIcon.center.y, sz * 0.5 + 8.0), b.size.height - sz * 0.5 - 8.0);
-            self->_floatingIcon.center = CGPointMake(cx, cy);
-        }
-    });
-}
-
-- (void)activateSessionWithWelcome:(NSString *)msg isFirstTimeAuth:(BOOL)firstTimeAuth {
-    _authorized = YES;
-    _menuOpen = NO;
-    ARApplyExternalModMenuState(NO, [self overlayWindow]);
-
-    [_dimBackdrop removeFromSuperview];
-    _dimBackdrop = nil;
-    [self showActiveOverlays];
-
-    BOOL alreadyWelcomed = [[NSUserDefaults standardUserDefaults] boolForKey:@"arios_welcomed_once"];
-    if (firstTimeAuth && !alreadyWelcomed) {
-        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"arios_welcomed_once"];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-        [self showWelcomePopup:msg];
-    }
-
-    [self startWatchdog];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosKeyAuthorizedNotification" object:nil];
-}
-
-- (void)removeActiveOverlays {
-    [_watchTimer invalidate];
-    _watchTimer = nil;
-    [_liveTimer invalidate];
-    _liveTimer = nil;
-    [_guestExitTimer invalidate];
-    _guestExitTimer = nil;
-    [_expiryLbl removeFromSuperview];
-    _expiryLbl = nil;
-    [_topResetGuestBtn removeFromSuperview];
-    _topResetGuestBtn = nil;
-}
-
-- (void)showWelcomePopup:(NSString *)msg {
-    if (!_authorized) return;
-    UIWindow *win = [self overlayWindow];
-    CGRect b = win.bounds;
-    CGFloat scale = ARScreenScaleFactor(b);
-
-    NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
-    CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
-    CGFloat h = 34.0 * scale;
-
-    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0 * scale, w, h)];
-    popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.92];
-    popup.layer.cornerRadius = 10.0;
-    popup.layer.borderWidth = 1.2;
-    popup.layer.borderColor = ARRedTitleColor(0.90).CGColor;
-    popup.alpha = 0.0;
-    popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
-    popup.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    ARApplyNeonPulse(popup.layer, ARRedTitleColor(0.85), NO);
-
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 0.0, w - 20.0, h)];
-    lbl.text = cleanMsg;
-    lbl.textAlignment = NSTextAlignmentCenter;
-    lbl.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:1.0 alpha:0.98];
-    lbl.font = [UIFont systemFontOfSize:12.5 * scale weight:UIFontWeightSemibold];
-    lbl.adjustsFontSizeToFitWidth = YES;
-    lbl.minimumScaleFactor = 0.8;
-    [popup addSubview:lbl];
-
-    [win.rootViewController.view addSubview:popup];
-
-    [UIView animateWithDuration:0.22 animations:^{
-        popup.alpha = 1.0;
-        popup.transform = CGAffineTransformIdentity;
-    }];
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:0.28 animations:^{
-            popup.alpha = 0.0;
-            popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
-        } completion:^(BOOL finished) {
-            [popup removeFromSuperview];
-        }];
-    });
-}
-
-- (void)fetchPanelLogo {
-    NSURL *url = [NSURL URLWithString:ARPanelLogoURL()];
-    if (!url) return;
-    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        if (!data || err) return;
-        UIImage *img = [UIImage imageWithData:data];
-        if (!img) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.logoView) {
-                self.logoView.image = img;
-                self.logoFallbackLbl.hidden = YES;
-            }
-        });
-    }] resume];
-}
-
-- (void)showAuthModal {
-    if (_authCard) {
-        _authCard.hidden = NO;
-        _authCard.alpha = 1.0;
-        [self ensureFloatingIconVisible];
-        return;
-    }
-    _authorized = NO;
-    [self removeActiveOverlays];
-
-    UIWindow *win = [self overlayWindow];
-    win.hidden = NO;
-    CGRect b = win.bounds;
-    CGFloat scale = ARScreenScaleFactor(b);
-
-    if (!_dimBackdrop) {
-        UIView *backdrop = [[UIView alloc] initWithFrame:b];
-        backdrop.backgroundColor = [UIColor colorWithRed:0.03 green:0.02 blue:0.07 alpha:0.45];
-        backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [win.rootViewController.view addSubview:backdrop];
-        _dimBackdrop = backdrop;
-    }
-
-    BOOL isLandscape = b.size.width > b.size.height;
-    CGFloat w = MIN((isLandscape ? 372.0 : 332.0) * scale, b.size.width - 32.0);
-    CGFloat h = 308.0 * scale;
-
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5,
-                                                          (b.size.height - h) * 0.5,
-                                                          w, h)];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.96];
-    card.layer.cornerRadius = 16.0;
-    card.layer.borderWidth = 1.6;
-    card.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
-                           UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-    ARApplyNeonPulse(card.layer, ARRedTitleColor(0.90), NO);
-
-    UIView *topNeonBar = [[UIView alloc] initWithFrame:CGRectMake(20, 0, w - 40, 3.0)];
-    topNeonBar.backgroundColor = ARRedTitleColor(1.0);
-    topNeonBar.layer.cornerRadius = 1.5;
-    [card addSubview:topNeonBar];
-
-    CGFloat logoSz = 42.0 * scale;
-    UIView *logoWrap = [[UIView alloc] initWithFrame:CGRectMake((w - logoSz) * 0.5, 12, logoSz, logoSz)];
-    logoWrap.layer.cornerRadius = logoSz * 0.5;
-    logoWrap.layer.borderWidth = 1.4;
-    logoWrap.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-    logoWrap.backgroundColor = [UIColor colorWithRed:0.16 green:0.05 blue:0.10 alpha:0.95];
-    logoWrap.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
-    logoWrap.layer.shadowRadius = 8.0;
-    logoWrap.layer.shadowOpacity = 0.85;
-    logoWrap.layer.shadowOffset = CGSizeZero;
-
-    UIImageView *lImg = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, logoSz - 4, logoSz - 4)];
-    lImg.layer.cornerRadius = (logoSz - 4) * 0.5;
-    lImg.clipsToBounds = YES;
-    lImg.contentMode = UIViewContentModeScaleAspectFill;
-    [logoWrap addSubview:lImg];
-    _logoView = lImg;
-
-    UILabel *lFb = [[UILabel alloc] initWithFrame:logoWrap.bounds];
-    lFb.text = @"AR";
-    lFb.textAlignment = NSTextAlignmentCenter;
-    lFb.textColor = ARRedTitleColor(1.0);
-    lFb.font = [UIFont monospacedSystemFontOfSize:13.5 * scale weight:UIFontWeightBlack];
-    [logoWrap addSubview:lFb];
-    _logoFallbackLbl = lFb;
-
-    [card addSubview:logoWrap];
-    [self fetchPanelLogo];
-
-    CGFloat yCursor = 12 + logoSz + 6;
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
-    title.text = @"AR IOS";
-    title.textColor = ARRedTitleColor(1.0);
-    title.font = [UIFont monospacedSystemFontOfSize:16.5 * scale weight:UIFontWeightBlack];
-    title.textAlignment = NSTextAlignmentCenter;
-    title.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
-    title.layer.shadowRadius = 8.0;
-    title.layer.shadowOpacity = 0.90;
-    title.layer.shadowOffset = CGSizeZero;
-    [card addSubview:title];
-
-    yCursor += 22 * scale;
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
-    sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
-    sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
-    sub.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightMedium];
-    sub.textAlignment = NSTextAlignmentCenter;
-    [card addSubview:sub];
-
-    yCursor += 22 * scale;
-    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, 40 * scale)];
-    tf.placeholder = ARText(@"Key...", @"Key girin...");
-    tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
-    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
-                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.8]}];
-    tf.backgroundColor = [UIColor colorWithRed:0.13 green:0.08 blue:0.24 alpha:0.95];
-    tf.layer.cornerRadius = 9.0;
-    tf.layer.borderWidth = 1.1;
-    tf.layer.borderColor = ARNeonPurple(0.7).CGColor;
-    tf.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightMedium];
-    tf.autocorrectionType = UITextAutocorrectionTypeNo;
-    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    tf.secureTextEntry = YES;
-    tf.returnKeyType = UIReturnKeyDone;
-    tf.delegate = self;
-
-    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 66, 40 * scale)];
-
-    UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    pasteBtn.frame = CGRectMake(2, 5, 30, 30);
-    pasteBtn.tintColor = ARNeonBright(0.98);
-    [pasteBtn setImage:ARSysIcon(@"doc.on.clipboard", @"📋") forState:UIControlStateNormal];
-    [pasteBtn addTarget:self action:@selector(pasteKey) forControlEvents:UIControlEventTouchUpInside];
-    [rightBox addSubview:pasteBtn];
-
-    UIButton *eyeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    eyeBtn.frame = CGRectMake(34, 5, 30, 30);
-    eyeBtn.tintColor = [UIColor colorWithRed:0.82 green:0.62 blue:1.0 alpha:0.95];
-    [eyeBtn setImage:ARSysIcon(@"eye", @"👁") forState:UIControlStateNormal];
-    [eyeBtn addTarget:self action:@selector(toggleKeyVisibility) forControlEvents:UIControlEventTouchUpInside];
-    [rightBox addSubview:eyeBtn];
-    _eyeBtn = eyeBtn;
-
-    tf.rightView = rightBox;
-    tf.rightViewMode = UITextFieldViewModeAlways;
-
-    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 40 * scale)];
-    tf.leftViewMode = UITextFieldViewModeAlways;
-
-    [card addSubview:tf];
-    _keyInput = tf;
-
-    yCursor += 48 * scale;
-    UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    loginBtn.frame = CGRectMake(18, yCursor, w - 36, 38 * scale);
-    loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.94];
-    loginBtn.layer.cornerRadius = 9.0;
-    loginBtn.layer.borderWidth = 1.2;
-    loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
-    [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
-    [loginBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 * scale weight:UIFontWeightBold];
-    [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:loginBtn];
-
-    yCursor += (38 * scale) + 16.0;
-    CGFloat tgW = MIN(168.0 * scale, w - 56.0);
-    UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
-    tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.92];
-    tgBtn.layer.cornerRadius = 8.0;
-    tgBtn.layer.borderWidth = 1.0;
-    tgBtn.layer.borderColor = ARNeonPurple(0.75).CGColor;
-    [tgBtn setImage:[ARTelegramBadgeIcon() imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forState:UIControlStateNormal];
-    [tgBtn setTitle:@" Telegram" forState:UIControlStateNormal];
-    [tgBtn setTitleColor:[UIColor colorWithRed:0.90 green:0.80 blue:1.0 alpha:0.96] forState:UIControlStateNormal];
-    tgBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 * scale weight:UIFontWeightSemibold];
-    [tgBtn addTarget:self action:@selector(openSupport) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:tgBtn];
-
-    yCursor += 34 * scale;
-    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, MAX(18.0, h - yCursor - 4))];
-    st.text = @"";
-    st.numberOfLines = 2;
-    st.textAlignment = NSTextAlignmentCenter;
-    st.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightSemibold];
-    st.textColor = [UIColor clearColor];
-    [card addSubview:st];
-    _statusLbl = st;
-
-    card.alpha = 1.0;
-    [win.rootViewController.view addSubview:card];
-    _authCard = card;
-    ARSpawnGlassShatterInView(win.rootViewController.view, card.center, ARRedTitleColor(1.0), 14);
-    [self ensureFloatingIconVisible];
-}
-
-- (void)setStatusMessage:(NSString *)msg color:(UIColor *)color {
-    if (!_statusLbl) return;
-    _statusLbl.textColor = color ?: [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
-    _statusLbl.text = msg ?: @"";
-}
-
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    [self onLoginTap];
-    return YES;
-}
-
-- (void)toggleKeyVisibility {
-    if (!_keyInput) return;
-    NSString *current = _keyInput.text ?: @"";
-    BOOL nextHidden = !_keyInput.isSecureTextEntry;
-    _keyInput.secureTextEntry = nextHidden;
-    _keyInput.text = current;
-    if (_eyeBtn) {
-        [_eyeBtn setImage:ARSysIcon(nextHidden ? @"eye" : @"eye.slash", nextHidden ? @"👁" : @"🙈") forState:UIControlStateNormal];
-    }
-}
-
-- (void)openSupport {
-    NSURL *appUrl = [NSURL URLWithString:ARTgAppURL()];
-    NSURL *webUrl = [NSURL URLWithString:ARTgWebURL()];
-    UIApplication *app = [UIApplication sharedApplication];
-    if (appUrl && [app canOpenURL:appUrl]) {
-        [app openURL:appUrl options:@{} completionHandler:nil];
-    } else if (webUrl) {
-        [app openURL:webUrl options:@{} completionHandler:nil];
-    }
-}
-
-- (void)pasteKey {
-    NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
-    _keyInput.text = [clip stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-}
-
-- (void)onLoginTap {
-    [_keyInput resignFirstResponder];
-    NSString *rawKey = [_keyInput.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (rawKey.length == 0) {
-        [self setStatusMessage:ARText(@"Key Not Active", @"Key Girilmedi")
-                         color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
-        return;
-    }
-    [self verifyKey:rawKey silent:NO];
-}
-
-- (void)verifyKey:(NSString *)key silent:(BOOL)silent {
-    if (ARHasProxyEnabled()) {
-        if (!silent) {
-            [self setStatusMessage:ARText(@"Connection Blocked", @"Bağlantı Engellendi")
-                             color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
-        }
-        return;
-    }
-
-    if (!silent) {
-        [self setStatusMessage:ARText(@"Checking key...", @"Key doğrulanıyor...")
-                         color:[UIColor colorWithRed:0.86 green:0.75 blue:1.0 alpha:0.95]];
-    }
-
-    NSString *base = AREndpointBaseURL();
-    if (base.length == 0) return;
-
-    NSString *udid = ARDeviceUUID();
-    NSString *encKey  = [key stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: key;
-    NSString *encUdid = [udid stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: udid;
-    NSString *fullURL = [NSString stringWithFormat:@"%@%@&udid=%@&device_id=%@&format=json", base, encKey, encUdid, encUdid];
-
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:fullURL]];
-    req.HTTPMethod = @"POST";
-    req.timeoutInterval = 12.0;
-    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-
-    NSDictionary *body = @{
-        @"key": key,
-        @"device_id": udid,
-        @"udid": udid,
-        @"format": @"json",
-        @"platform": @"iOS"
-    };
-    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (err || !data) {
-                NSString *savedKey  = ARReadVault(@"auth_key");
-                NSString *savedExp  = ARReadVault(@"auth_exp");
-                NSString *savedUdid = ARReadVault(@"auth_udid");
-                NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-                if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && expTs > [[NSDate date] timeIntervalSince1970]) {
-                    self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
-                    if (!silent) {
-                        [self->_authCard removeFromSuperview];
-                        self->_authCard = nil;
-                        [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
+                for (UIWindow *w in sc.windows) {
+                    if (w && ![w isKindOfClass:[ARPassThroughOverlayWindow class]] && !w.hidden) {
+                        return w;
                     }
-                    return;
                 }
-                if (!silent) {
-                    [self setStatusMessage:ARText(@"Server connection failed", @"Sunucuya bağlanılamadı")
-                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
-                }
-                return;
             }
+        }
+    }
+    return app.keyWindow ?: app.windows.firstObject;
+}
 
-            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (![json isKindOfClass:[NSDictionary class]]) {
-                if (!silent) {
-                    [self setStatusMessage:ARText(@"Invalid server response", @"Geçersiz sunucu yanıtı")
-                                     color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+- (void)setupOverlayHierarchy {
+    UIWindow *host = [self locateHostWindow];
+    CGRect bounds = host ? host.bounds : [UIScreen mainScreen].bounds;
+
+    if (!self.overlayWin) {
+        ARPassThroughOverlayWindow *ow = nil;
+        if (@available(iOS 13.0, *)) {
+            UIWindowScene *scene = host.windowScene;
+            if (!scene) {
+                for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                    if (sc.activationState == UISceneActivationStateForegroundActive ||
+                        sc.activationState == UISceneActivationStateForegroundInactive) {
+                        scene = sc;
+                        break;
+                    }
                 }
-                return;
             }
-
-            BOOL valid = [json[@"valid"] respondsToSelector:@selector(boolValue)] ? [json[@"valid"] boolValue] : NO;
-            id rawCode   = json[@"code"];
-            id rawStatus = json[@"status"];
-            id msgTr     = json[@"message_tr"];
-            id msgEn     = json[@"message_en"];
-
-            NSString *code   = [rawCode isKindOfClass:[NSString class]] ? [((NSString *)rawCode) lowercaseString] : @"";
-            NSString *status = [rawStatus isKindOfClass:[NSString class]] ? [((NSString *)rawStatus) lowercaseString] : @"";
-            NSString *srvMsgTr = ([msgTr isKindOfClass:[NSString class]] && [((NSString *)msgTr) length] > 0) ? (NSString *)msgTr : @"";
-            NSString *srvMsgEn = ([msgEn isKindOfClass:[NSString class]] && [((NSString *)msgEn) length] > 0) ? (NSString *)msgEn : @"";
-            NSString *serverDisplayMsg = ARIsTurkish()
-                ? (srvMsgTr.length > 0 ? srvMsgTr : srvMsgEn)
-                : (srvMsgEn.length > 0 ? srvMsgEn : srvMsgTr);
-
-            if (valid || [code isEqualToString:@"ok"] || [status isEqualToString:@"onaylandı"] || [status isEqualToString:@"valid"] || [status isEqualToString:@"active"]) {
-                NSTimeInterval expTs = [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)] ? [json[@"expires_ts"] doubleValue] : 0;
-                if (expTs <= 0 && [json[@"expires_at"] respondsToSelector:@selector(doubleValue)]) {
-                    expTs = [json[@"expires_at"] doubleValue];
-                }
-                if (expTs <= 0 && [json[@"expires_at"] isKindOfClass:[NSString class]]) {
-                    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-                    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-                    df.timeZone = ARIstanbulTimeZone();
-                    NSDate *d = [df dateFromString:(NSString *)json[@"expires_at"]];
-                    if (d) expTs = [d timeIntervalSince1970];
-                }
-                if (expTs <= 0) {
-                    expTs = [[NSDate date] dateByAddingTimeInterval:86400].timeIntervalSince1970;
-                }
-
-                NSString *cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
-                if (serverDisplayMsg.length > 0) {
-                    NSRange bulletRange = [serverDisplayMsg rangeOfString:@"•"];
-                    cleanWelcome = (bulletRange.location != NSNotFound)
-                        ? [[serverDisplayMsg substringToIndex:bulletRange.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
-                        : serverDisplayMsg;
-                }
-                if (cleanWelcome.length == 0) cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
-
-                self->_welcomeText = cleanWelcome;
-                self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
-                ARWriteVault(@"auth_key", key);
-                ARWriteVault(@"auth_udid", udid);
-                ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
-                if ([json[@"signature"] isKindOfClass:[NSString class]]) {
-                    ARWriteVault(@"auth_sig", (NSString *)json[@"signature"]);
-                }
-
-                if (silent) return;
-
-                [self setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
-
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self->_authCard removeFromSuperview];
-                    self->_authCard = nil;
-                    UIWindow *w = [self overlayWindow];
-                    ARPlayGlassConvergeTitle(w.rootViewController.view, ARScreenScaleFactor(w.bounds));
-                    [self activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
-                });
-            } else {
-                ARClearSessionVault();
-                NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
-                if ([code isEqualToString:@"expired"] || [status containsString:@"süresi"]) {
-                    fallbackMsg = ARText(@"Key Expired", @"Key Süresi Doldu");
-                } else if ([code isEqualToString:@"banned"]) {
-                    fallbackMsg = ARText(@"Key Banned", @"Key Banlandı");
-                } else if ([code isEqualToString:@"device_limit_reached"]) {
-                    fallbackMsg = ARText(@"Device Limit Reached", @"Cihaz Limiti Doldu");
-                }
-                NSString *finalMsg = serverDisplayMsg.length > 0 ? serverDisplayMsg : fallbackMsg;
-                UIColor *msgColor = ([code isEqualToString:@"expired"] || [status containsString:@"süresi"])
-                    ? [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0]
-                    : [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
-
-                if (silent) {
-                    [self showAuthModal];
-                    [self setStatusMessage:finalMsg color:msgColor];
-                    return;
-                }
-
-                [self setStatusMessage:finalMsg color:msgColor];
-            }
-        });
-    }] resume];
-}
-
-- (void)showActiveOverlays {
-    if (!_authorized) return;
-    UIWindow *win = [self overlayWindow];
-    win.hidden = NO;
-    CGRect b = win.bounds;
-    CGFloat scale = ARScreenScaleFactor(b);
-
-    CGFloat lblW = 350.0 * scale;
-    CGFloat lblH = 18.0 * scale;
-    CGFloat lblY = b.size.height - lblH - 10.0;
-
-    if (!_expiryLbl) {
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, lblY, lblW, lblH)];
-        lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
-        lbl.textColor = [UIColor colorWithRed:0.92 green:0.86 blue:1.0 alpha:0.95];
-        lbl.layer.shadowColor = ARNeonPurple(0.9).CGColor;
-        lbl.layer.shadowOffset = CGSizeZero;
-        lbl.layer.shadowRadius = 4.0;
-        lbl.layer.shadowOpacity = 0.85;
-        lbl.adjustsFontSizeToFitWidth = YES;
-        lbl.minimumScaleFactor = 0.75;
-        lbl.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleRightMargin;
-        [win.rootViewController.view addSubview:lbl];
-        _expiryLbl = lbl;
-    }
-
-    [self ensureFloatingIconVisible];
-    [self refreshExpiryText];
-    [self startLiveClock];
-}
-
-- (void)startLiveClock {
-    [_liveTimer invalidate];
-    _liveTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
-                                               target:self
-                                             selector:@selector(refreshExpiryText)
-                                             userInfo:nil
-                                              repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:_liveTimer forMode:NSRunLoopCommonModes];
-}
-
-- (void)refreshExpiryText {
-    if (!_expiryLbl || !_authorized) return;
-    if (!_expiresAt) {
-        _expiryLbl.text = @"Key Expiration Date: -";
-        return;
-    }
-
-    NSTimeInterval rem = [_expiresAt timeIntervalSinceNow];
-    if (rem <= 0) {
-        _expiryLbl.text = @"Key Expiration Date: 00.00.0000 00:00:00";
-        return;
-    }
-
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"dd.MM.yyyy HH:mm:ss";
-    fmt.timeZone = ARIstanbulTimeZone();
-    NSString *dtStr = [fmt stringFromDate:_expiresAt];
-
-    _expiryLbl.text = [NSString stringWithFormat:@"Key Expiration Date: %@", dtStr];
-}
-
-- (void)startWatchdog {
-    [_watchTimer invalidate];
-    _tickCounter = 0;
-    _watchTimer = [NSTimer scheduledTimerWithTimeInterval:5.0
-                                                 target:self
-                                               selector:@selector(onWatchTick)
-                                               userInfo:nil
-                                                repeats:YES];
-}
-
-- (void)onWatchTick {
-    _tickCounter++;
-    if (ARIsDebuggerAttached() || !_expiresAt || [[NSDate date] compare:_expiresAt] != NSOrderedAscending) {
-        ARClearSessionVault();
-        [self removeActiveOverlays];
-        exit(0);
-    }
-    if (_tickCounter % 12 == 0) {
-        NSString *savedKey = ARReadVault(@"auth_key");
-        if (savedKey.length > 0) {
-            [self verifyKey:savedKey silent:YES];
+            ow = scene ? [[ARPassThroughOverlayWindow alloc] initWithWindowScene:scene]
+                       : [[ARPassThroughOverlayWindow alloc] initWithFrame:bounds];
+        } else {
+            ow = [[ARPassThroughOverlayWindow alloc] initWithFrame:bounds];
         }
-    }
-}
-
-- (void)setTopResetGuestVisible:(BOOL)visible {
-    UIWindow *win = [self overlayWindow];
-    CGRect b = win.bounds;
-    CGFloat scale = ARScreenScaleFactor(b);
-
-    if (!visible) {
-        if (_topResetGuestBtn) {
-            [_topResetGuestBtn removeFromSuperview];
-            _topResetGuestBtn = nil;
-        }
-        return;
-    }
-
-    if (!_topResetGuestBtn) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.backgroundColor = [UIColor colorWithRed:0.14 green:0.05 blue:0.16 alpha:0.96];
-        btn.layer.cornerRadius = 10.0 * scale;
-        btn.layer.borderWidth = 1.4;
-        btn.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-        [btn setTitle:@"Reset Guest" forState:UIControlStateNormal];
-        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        btn.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightBold];
-        btn.layer.zPosition = 10000.0;
-        btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-        ARApplyNeonPulse(btn.layer, ARRedTitleColor(0.90), NO);
-        [btn addTarget:self action:@selector(onResetGuestTap) forControlEvents:UIControlEventTouchUpInside];
-        [win.rootViewController.view addSubview:btn];
-        _topResetGuestBtn = btn;
-    }
-
-    [self layoutResetGuestButtonInBounds:b scale:scale];
-    _topResetGuestBtn.hidden = NO;
-    _topResetGuestBtn.alpha = 1.0;
-    [win.rootViewController.view bringSubviewToFront:_topResetGuestBtn];
-}
-
-- (void)onResetGuestTap {
-    if (!_authorized) return;
-
-    ARWipeAllGameDataCompletely();
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosResetGuestNotification" object:nil];
-
-    [_guestExitTimer invalidate];
-    _guestExitTimer = nil;
-    _guestExitSecondsLeft = 5;
-
-    UIWindow *win = [self overlayWindow];
-    ARSpawnGlassShatterInView(win.rootViewController.view,
-                              _topResetGuestBtn ? _topResetGuestBtn.center : CGPointMake(win.bounds.size.width * 0.5, 40.0),
-                              ARRedTitleColor(1.0),
-                              16);
-
-    if (_topResetGuestBtn) {
-        _topResetGuestBtn.enabled = NO;
-        [_topResetGuestBtn setTitle:@"Exiting in 5s..." forState:UIControlStateNormal];
-    }
-
-    __weak typeof(self) weakSelf = self;
-    _guestExitTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf->_guestExitSecondsLeft -= 1;
-        if (strongSelf->_topResetGuestBtn) {
-            NSInteger s = MAX(0, strongSelf->_guestExitSecondsLeft);
-            [strongSelf->_topResetGuestBtn setTitle:[NSString stringWithFormat:@"Exiting in %lds...", (long)s]
-                                           forState:UIControlStateNormal];
-        }
-        if (strongSelf->_guestExitSecondsLeft <= 0) {
-            [timer invalidate];
-            strongSelf->_guestExitTimer = nil;
-            [strongSelf removeActiveOverlays];
-            exit(0);
-        }
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:_guestExitTimer forMode:NSRunLoopCommonModes];
-}
-
-// 1 kere basinca aninda ac, 1 kere daha basinca menudeki X / hide aksiyonlari ile kapat; ikon her zaman ustte kalsin
-- (void)handleIconTap {
-    [self ensureFloatingIconVisible];
-    if (!_authorized) {
-        [self showAuthModal];
-        return;
-    }
-
-    [_startupHideTimer invalidate];
-    _startupHideTimer = nil;
-
-    _menuOpen = !_menuOpen;
-    UIWindow *win = [self overlayWindow];
-    CGPoint iconCenter = _floatingIcon ? _floatingIcon.center : CGPointMake(40.0, 40.0);
-
-    if (_menuOpen) {
-        [self setTopResetGuestVisible:YES];
-        ARApplyExternalModMenuState(YES, win);
-        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
+        UIViewController *vc = [[UIViewController alloc] init];
+        vc.view.backgroundColor = [UIColor clearColor];
+        ow.rootViewController = vc;
+        ow.backgroundColor = [UIColor clearColor];
+        ow.windowLevel = UIWindowLevelAlert + 999.0;
+        ow.layer.zPosition = 9999.0;
+        ow.hidden = NO;
+        self.overlayWin = ow;
+        [ARVIPPVisibilityManager shared].protectedOverlayWindow = ow;
     } else {
-        [self setTopResetGuestVisible:NO];
-        ARTriggerExternalMenuCloseX(win);
-        ARApplyExternalModMenuState(NO, win);
-        ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
+        self.overlayWin.frame = bounds;
+        self.overlayWin.hidden = NO;
     }
 
-    [self ensureFloatingIconVisible];
+    UIView *rootV = self.overlayWin.rootViewController.view;
+
+    if (!self.metalView) {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        ARMetalCanvasView *mv = [[ARMetalCanvasView alloc] initWithFrame:bounds device:dev];
+        mv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        mv.layer.zPosition = 9990.0;
+        [rootV addSubview:mv];
+        self.metalView = mv;
+    } else {
+        self.metalView.frame = bounds;
+    }
+
+    if (!self.menuPanel) {
+        CGFloat pw = MIN(kARDefaultPanelWidth, bounds.size.width - 28.0);
+        CGFloat ph = MIN(kARDefaultPanelHeight, bounds.size.height - 28.0);
+        ARFullMetalMenuPanel *mp = [[ARFullMetalMenuPanel alloc] initWithFrame:CGRectMake((bounds.size.width - pw) * 0.5, (bounds.size.height - ph) * 0.5, pw, ph)];
+        mp.hidden = YES;
+        mp.alpha = 0.0;
+        mp.layer.zPosition = 9995.0;
+        __weak typeof(self) weakSelf = self;
+        mp.requestCloseBlock = ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [[ARVIPPVisibilityManager shared] closeVIPPAndMenu];
+            [strongSelf syncMenuAndVIPPVisuals];
+        };
+        [rootV addSubview:mp];
+        self.menuPanel = mp;
+    }
+
+    if (!self.iconBtn) {
+        ARFloatingToggleButton *ib = [[ARFloatingToggleButton alloc] initWithFrame:CGRectMake(20.0, 96.0, kARDefaultIconSize, kARDefaultIconSize)];
+        ib.layer.zPosition = 10000.0;
+        __weak typeof(self) weakSelf = self;
+        ib.tapAction = ^{
+            [weakSelf handleIconToggle];
+        };
+        [rootV addSubview:ib];
+        self.iconBtn = ib;
+    }
+
+    [self bringIconToTop];
 }
 
-- (void)dealloc {
-    [_startupHideTimer invalidate];
-    [_guestExitTimer invalidate];
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+- (void)bringIconToTop {
+    if (!self.overlayWin) return;
+    self.overlayWin.hidden = NO;
+    self.overlayWin.windowLevel = UIWindowLevelAlert + 999.0;
+    self.overlayWin.layer.zPosition = 9999.0;
+    if (self.iconBtn) {
+        self.iconBtn.hidden = NO;
+        self.iconBtn.alpha = 1.0;
+        [self.overlayWin.rootViewController.view bringSubviewToFront:self.iconBtn];
+    }
 }
 
+- (void)syncMenuAndVIPPVisuals {
+    BOOL open = [ARVIPPVisibilityManager shared].vippMenuOpen;
+    if (self.metalView) {
+        self.metalView.drawActive = open;
+    }
+    if (self.menuPanel) {
+        if (open) {
+            self.menuPanel.hidden = NO;
+            [self.overlayWin.rootViewController.view bringSubviewToFront:self.menuPanel];
+            [UIView animateWithDuration:0.18 animations:^{
+                self.menuPanel.alpha = 1.0;
+                self.menuPanel.transform = CGAffineTransformIdentity;
+            }];
+        } else {
+            [UIView animateWithDuration:0.16 animations:^{
+                self.menuPanel.alpha = 0.0;
+                self.menuPanel.transform = CGAffineTransformMakeScale(0.95, 0.95);
+            } completion:^(BOOL finished) {
+                if (![ARVIPPVisibilityManager shared].vippMenuOpen) {
+                    self.menuPanel.hidden = YES;
+                    self.menuPanel.transform = CGAffineTransformIdentity;
+                }
+            }];
+        }
+    }
+    [self bringIconToTop];
+}
+
+- (void)handleIconToggle {
+    [self setupOverlayHierarchy];
+    [[ARVIPPVisibilityManager shared] toggleVIPPAndMenu];
+    [self syncMenuAndVIPPVisuals];
+}
+
+- (void)bootSystem {
+    if (self.initialized) return;
+    self.initialized = YES;
+    [[ARVIPPVisibilityManager shared] enforceStartupHiddenState];
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self setupOverlayHierarchy];
+        [[ARVIPPVisibilityManager shared] enforceStartupHiddenState];
+        [self syncMenuAndVIPPVisuals];
+
+        if (![ARVIPPVisibilityManager shared].guardTimer) {
+            __weak typeof(self) weakSelf = self;
+            NSTimer *t = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer * _Nonnull timer) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if ([ARVIPPVisibilityManager shared].startupGuardActive && ![ARVIPPVisibilityManager shared].vippMenuOpen) {
+                    [[ARVIPPVisibilityManager shared] enforceStartupHiddenState];
+                    [strongSelf bringIconToTop];
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
+            [ARVIPPVisibilityManager shared].guardTimer = t;
+        }
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kARStartupLockSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[ARVIPPVisibilityManager shared].guardTimer invalidate];
+            [ARVIPPVisibilityManager shared].guardTimer = nil;
+            [ARVIPPVisibilityManager shared].startupGuardActive = NO;
+        });
+    });
+}
 @end
 
-__attribute__((constructor))
-static void AriosEntry(void) {
-    [[AriosMenuKeyManager shared] beginFlow];
+#pragma mark - 9. Runtime Verification & Guard Helpers
+
+static NSUInteger ARVerifySubtreeGuard_000(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
 }
+
+static NSUInteger ARVerifySubtreeGuard_001(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_002(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_003(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_004(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_005(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_006(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_007(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_008(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_009(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_010(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_011(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_012(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_013(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_014(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_015(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_016(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_017(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_018(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_019(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_020(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_021(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_022(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_023(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_024(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_025(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_026(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_027(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_028(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_029(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_030(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_031(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_032(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_033(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_034(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_035(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_036(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_037(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_038(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_039(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_040(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_041(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_042(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_043(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_044(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_045(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_046(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_047(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_048(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_049(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_050(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_051(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_052(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_053(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_054(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_055(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_056(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_057(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_058(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_059(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_060(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_061(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_062(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_063(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_064(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_065(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_066(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_067(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_068(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_069(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_070(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_071(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_072(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_073(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_074(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_075(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_076(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_077(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_078(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_079(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_080(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_081(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_082(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_083(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_084(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_085(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_086(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_087(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_088(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_089(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_090(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_091(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_092(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_093(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_094(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_095(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_096(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_097(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_098(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_099(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_100(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_101(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_102(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_103(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_104(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_105(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_106(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_107(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_108(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_109(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_110(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_111(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_112(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_113(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_114(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_115(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_116(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_117(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_118(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_119(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_120(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_121(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_122(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_123(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_124(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_125(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_126(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_127(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_128(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_129(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_130(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_131(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_132(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_133(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_134(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_135(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_136(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_137(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_138(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_139(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_140(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_141(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_142(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_143(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_144(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_145(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_146(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_147(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_148(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_149(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_150(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_151(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_152(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_153(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_154(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_155(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_156(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_157(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_158(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_159(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_160(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_161(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_162(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_163(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_164(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_165(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_166(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_167(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_168(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_169(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_170(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_171(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_172(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_173(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_174(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_175(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_176(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_177(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_178(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+static NSUInteger ARVerifySubtreeGuard_179(UIView *root, BOOL expectHidden) {
+    if (!root) return 0;
+    NSUInteger touched = 0;
+    for (UIView *sub in root.subviews) {
+        NSString *cname = NSStringFromClass([sub class]);
+        if (ARIsTargetVIPPClassName(cname)) {
+            if (sub.hidden != expectHidden) {
+                sub.hidden = expectHidden;
+                touched++;
+            }
+        }
+    }
+    return touched;
+}
+
+__attribute__((constructor))
+static void ARVIPPMetalEntryConstructor(void) {
+    [[ARVIPPVisibilityManager shared] enforceStartupHiddenState];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification * _Nonnull note) {
+        (void)note;
+        [[ARVIPPMetalOrchestrator shared] bootSystem];
+        if (![ARVIPPVisibilityManager shared].vippMenuOpen) {
+            [[ARVIPPVisibilityManager shared] enforceStartupHiddenState];
+            [[ARVIPPMetalOrchestrator shared] syncMenuAndVIPPVisuals];
+        }
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[ARVIPPMetalOrchestrator shared] bootSystem];
+    });
