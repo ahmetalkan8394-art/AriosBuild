@@ -1,18 +1,52 @@
-name: AriosBuild
-on: [push, pull_request]
+name: Build AriosHome Tweak
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Setup Theos
-        # Hata veren yer burasıydı, bu güncel olanıdır:
-        uses: ms7m/setup-theos-action@main
-      - name: Build Tweak
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check project files
         run: |
-          make package FINALPACKAGE=1
-      - name: Upload Dylib
+          ls -la
+          test -f Makefile
+          test -f control
+          test -f Tweak.xm
+
+      - name: Compile Tweak.xm with clang
+        run: |
+          mkdir -p build
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang++ -target arm64-apple-ios14.0 \
+            -isysroot "$SDK_PATH" \
+            -fobjc-arc \
+            -dynamiclib \
+            -Wl,-undefined,dynamic_lookup \
+            -framework Foundation \
+            -framework UIKit \
+            -c Tweak.xm -o build/Tweak.o
+
+          clang++ -target arm64-apple-ios14.0 \
+            -isysroot "$SDK_PATH" \
+            -fobjc-arc \
+            -dynamiclib \
+            -Wl,-undefined,dynamic_lookup \
+            -framework Foundation \
+            -framework UIKit \
+            build/Tweak.o -o build/AriosHome.dylib
+
+          ls -lh build/AriosHome.dylib
+
+      - name: Upload AriosHome.dylib artifact
         uses: actions/upload-artifact@v4
+        if: success()
         with:
-          name: AriosHome-Dylib
-          path: .theos/obj/install/*.dylib
+          name: AriosHome.dylib
+          path: build/AriosHome.dylib
+          if-no-files-found: error
