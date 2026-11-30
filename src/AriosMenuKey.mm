@@ -200,7 +200,6 @@ static void ARClearAllKeychainItems(void) {
     }
 }
 
-// Oyun icindeki tum verileri komple sifirla (UserDefaults + Keychain + Documents/Library/tmp)
 static void ARWipeAllGameDataCompletely(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *bundleId = [NSBundle mainBundle].bundleIdentifier;
@@ -302,7 +301,6 @@ static void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, BOOL flicker) {
     [layer addAnimation:glowAnim forKey:@"arNeonPulse"];
 }
 
-// iPad'de buyuk, iPhone'da orantili boyutlandirma
 static CGFloat ARScreenScaleFactor(CGRect bounds) {
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat minSide = MIN(bounds.size.width, bounds.size.height);
@@ -312,7 +310,6 @@ static CGFloat ARScreenScaleFactor(CGRect bounds) {
     return MIN(1.06, MAX(0.90, minSide / 390.0));
 }
 
-// Cam kirilma efekti
 static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor *tintColor, NSInteger shardCount) {
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
 
@@ -372,7 +369,6 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
     }
 }
 
-// Cam kirilip toplanarak kocaman AR IOS yazisi olusturma efekti
 static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
 
@@ -422,7 +418,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         [shards addObject:shard];
     }
 
-    // Parcalari ortada topla
     [UIView animateWithDuration:0.36
                           delay:0.0
                         options:UIViewAnimationOptionCurveEaseOut
@@ -432,7 +427,6 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             s.alpha = 0.95;
         }
     } completion:^(BOOL finished) {
-        // Toplanan cam kirilip AR IOS yazisina donussun
         [UIView animateWithDuration:0.24 animations:^{
             for (UIView *s in shards) {
                 s.alpha = 0.0;
@@ -455,6 +449,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         }];
     }];
 }
+
+#pragma mark - Scan Dump Menu / Overlay / Window Helpers
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
@@ -482,7 +478,7 @@ static BOOL ARIsExternalModWindowOrView(NSString *name) {
         @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
         @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
         @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu",
-        @"ARVIPP", @"AR_VIPP", @"VIPP"
+        @"ARVIPP", @"AR_VIPP", @"VIPP", @"HeeeNoScreenShotView", @"metalbiew"
     ];
     for (NSString *t in tokens) {
         if ([name containsString:t]) return YES;
@@ -497,7 +493,7 @@ static BOOL ARIsProtectedOwnView(UIView *view, UIWindow *protectedWindow) {
     return NO;
 }
 
-// Menu icindeki X butonunu bul ve kapatma aksiyonunu tetikle
+// Kapatma / X / ##close / close butonlarini bulup tetikle
 static BOOL ARTriggerCloseButtonInView(UIView *rootView) {
     if (!rootView) return NO;
     BOOL triggered = NO;
@@ -506,10 +502,12 @@ static BOOL ARTriggerCloseButtonInView(UIView *rootView) {
             UIButton *btn = (UIButton *)sub;
             NSString *title = [[btn titleForState:UIControlStateNormal] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             NSString *accLbl = [[btn accessibilityLabel] ?: @"" lowercaseString];
+            NSString *accId  = [[btn accessibilityIdentifier] ?: @"" lowercaseString];
             NSString *clsName = NSStringFromClass([btn class]);
             BOOL looksLikeCloseX = [title isEqualToString:@"X"] || [title isEqualToString:@"x"] || [title isEqualToString:@"×"] ||
+                                   [title containsString:@"close"] || [title containsString:@"CLOSE"] ||
                                    [accLbl containsString:@"close"] || [accLbl containsString:@"kapat"] ||
-                                   [clsName.lowercaseString containsString:@"close"];
+                                   [accId containsString:@"close"] || [clsName.lowercaseString containsString:@"close"];
             if (looksLikeCloseX && btn.userInteractionEnabled && !btn.hidden) {
                 [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
                 [btn sendActionsForControlEvents:UIControlEventTouchUpOutside];
@@ -560,11 +558,91 @@ static void ARSetExternalModMenusVisible(BOOL visible, UIWindow *protectedWindow
             w.hidden = !visible;
             w.alpha = visible ? 1.0 : 0.0;
             w.userInteractionEnabled = visible;
-            if (visible) {
-                [w makeKeyAndVisible];
+            if (!visible) {
+                // Kapatirken bizim overlay penceresinin ustune cikmasini engelle
+                w.layer.zPosition = -10.0;
+            } else {
+                w.layer.zPosition = 0.0;
             }
         }
         ARScanAndToggleExternalViewsInView(w, visible, protectedWindow);
+    }
+}
+
+// Taramadaki sinif ve metotlarla (ImGuiLoad, V_tapHandler, V_menuIconView, HideFunsion, PauseGuard, FTToastIndicator) senkronize ac/kapat
+static void ARInvokeScanMenuControllers(BOOL visible) {
+    NSArray<NSString *> *menuClasses = @[
+        @"ImGuiLoad", @"V_tapHandler", @"V_menuIconView",
+        @"MenuManager", @"ModMenu", @"ImGuiMenu", @"ARVIPPMenu"
+    ];
+    for (NSString *clsName in menuClasses) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+
+        for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance", @"sharedManager"]) {
+            SEL fs = NSSelectorFromString(factorySel);
+            if ([cls respondsToSelector:fs]) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
+                if (!inst) continue;
+
+                SEL targetSel = NSSelectorFromString(visible ? @"show" : @"hide");
+                if ([inst respondsToSelector:targetSel]) {
+                    ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
+                }
+
+                // updateMenuIconAlpha: destegi (ImGuiLoad imzasindan)
+                SEL alphaSel = NSSelectorFromString(@"updateMenuIconAlpha:");
+                if ([inst respondsToSelector:alphaSel]) {
+                    CGFloat alphaVal = visible ? 1.0 : 0.0;
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(inst, alphaSel, alphaVal);
+                }
+
+                // menuIconView varsa gizle/goster
+                SEL iconGetter = NSSelectorFromString(@"menuIconView");
+                if ([inst respondsToSelector:iconGetter]) {
+                    id iconView = ((id (*)(id, SEL))objc_msgSend)(inst, iconGetter);
+                    if ([iconView isKindOfClass:[UIView class]]) {
+                        UIView *iv = (UIView *)iconView;
+                        iv.hidden = !visible;
+                        iv.alpha = visible ? 1.0 : 0.0;
+                        iv.userInteractionEnabled = visible;
+                    }
+                }
+            }
+        }
+    }
+
+    // PauseGuard uzerinden overlay yonetimi
+    Class pgCls = NSClassFromString(@"PauseGuard");
+    if (pgCls) {
+        SEL sharedSel = NSSelectorFromString(@"shared");
+        if ([pgCls respondsToSelector:sharedSel]) {
+            id pgInst = ((id (*)(id, SEL))objc_msgSend)(pgCls, sharedSel);
+            if (pgInst) {
+                if (visible) {
+                    SEL hideSel = NSSelectorFromString(@"hide");
+                    if ([pgInst respondsToSelector:hideSel]) {
+                        ((void (*)(id, SEL))objc_msgSend)(pgInst, hideSel);
+                    }
+                } else {
+                    SEL hideSel = NSSelectorFromString(@"hide");
+                    if ([pgInst respondsToSelector:hideSel]) {
+                        ((void (*)(id, SEL))objc_msgSend)(pgInst, hideSel);
+                    }
+                }
+            }
+        }
+    }
+
+    // Kapatilirken FTToastIndicator / FTNotificationIndicator acik kalmissa kapat
+    if (!visible) {
+        for (NSString *indClsName in @[@"FTToastIndicator", @"FTNotificationIndicator"]) {
+            Class indCls = NSClassFromString(indClsName);
+            SEL disSel = NSSelectorFromString(@"dismiss");
+            if (indCls && [indCls respondsToSelector:disSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(indCls, disSel);
+            }
+        }
     }
 }
 
@@ -572,32 +650,22 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     if (!visible) {
         ARTriggerExternalMenuCloseX(protectedWindow);
     }
+    ARInvokeScanMenuControllers(visible);
     ARSetExternalModMenusVisible(visible, protectedWindow);
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
     [nc postNotificationName:noteName object:nil];
 
-    for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"ARVIPPMenu"]) {
-        Class cls = NSClassFromString(clsName);
-        if (!cls) continue;
-        for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance"]) {
-            SEL fs = NSSelectorFromString(factorySel);
-            if ([cls respondsToSelector:fs]) {
-                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
-                SEL targetSel = NSSelectorFromString(visible ? @"show" : @"hide");
-                if (inst && [inst respondsToSelector:targetSel]) {
-                    ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
-                }
-            }
-        }
-    }
-
-    if (!visible && protectedWindow) {
-        ARTriggerExternalMenuCloseX(protectedWindow);
-        [protectedWindow makeKeyAndVisible];
+    // Bizim pencereyi her zaman en ustte tut ama passthrough ozelligini koru
+    if (protectedWindow) {
+        protectedWindow.windowLevel = UIWindowLevelAlert + 500;
+        protectedWindow.layer.zPosition = 9999.0;
+        protectedWindow.hidden = NO;
     }
 }
+
+#pragma mark - Pass-Through Overlay Window & Floating Icon
 
 @interface ARPassthroughWindow : UIWindow
 @end
@@ -722,6 +790,8 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
 @end
 
+#pragma mark - AriosMenuKeyManager
+
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARPassthroughWindow *overlayWin;
 @property (nonatomic, strong) UIView *dimBackdrop;
@@ -760,7 +830,8 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
 - (ARPassthroughWindow *)overlayWindow {
     if (_overlayWin) {
-        _overlayWin.windowLevel = UIWindowLevelAlert + 350;
+        _overlayWin.windowLevel = UIWindowLevelAlert + 500;
+        _overlayWin.layer.zPosition = 9999.0;
         return _overlayWin;
     }
     ARPassthroughWindow *w = nil;
@@ -776,7 +847,8 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     if (!w) {
         w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     }
-    w.windowLevel = UIWindowLevelAlert + 350;
+    w.windowLevel = UIWindowLevelAlert + 500;
+    w.layer.zPosition = 9999.0;
     w.backgroundColor = [UIColor clearColor];
     w.rootViewController = [UIViewController new];
     w.rootViewController.view.backgroundColor = [UIColor clearColor];
@@ -797,25 +869,30 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
 
-    // Acilista menuyu kapalilik durumunda tut ve X butonu akisini aktif kil
-    ARApplyExternalModMenuState(NO, _overlayWin);
+    // Acilista menuyu kesin olarak kapalilik durumunda tut ve X / hide aksiyonlarini calistir
+    ARApplyExternalModMenuState(NO, [self overlayWindow]);
+
     __weak typeof(self) weakSelf = self;
-    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
+    _startupHideTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         if (!strongSelf->_menuOpen) {
+            ARInvokeScanMenuControllers(NO);
             ARSetExternalModMenusVisible(NO, strongSelf->_overlayWin);
         }
         [strongSelf ensureFloatingIconVisible];
     }];
     [[NSRunLoop mainRunLoop] addTimer:_startupHideTimer forMode:NSRunLoopCommonModes];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self->_startupHideTimer invalidate];
         self->_startupHideTimer = nil;
     });
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self->_menuOpen) {
+            ARApplyExternalModMenuState(NO, [self overlayWindow]);
+        }
         [self ensureFloatingIconVisible];
         [self evaluateSavedAuthOrShowModal];
     });
@@ -824,6 +901,9 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 - (void)ensureFloatingIconVisible {
     UIWindow *win = [self overlayWindow];
     win.hidden = NO;
+    win.windowLevel = UIWindowLevelAlert + 500;
+    win.layer.zPosition = 9999.0;
+
     if (_floatingIcon) {
         if (!_floatingIcon.superview) {
             [win.rootViewController.view addSubview:_floatingIcon];
@@ -831,12 +911,15 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
         _floatingIcon.hidden = NO;
         _floatingIcon.alpha = 1.0;
         _floatingIcon.userInteractionEnabled = YES;
+        _floatingIcon.layer.zPosition = 10000.0;
         [win.rootViewController.view bringSubviewToFront:_floatingIcon];
         return;
     }
+
     CGFloat scale = ARScreenScaleFactor(win.bounds);
     CGFloat sz = 46.0 * scale;
     ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
+    icon.layer.zPosition = 10000.0;
     icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
     __weak typeof(self) weakSelf = self;
     icon.onTap = ^{
@@ -902,7 +985,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 - (void)activateSessionWithWelcome:(NSString *)msg isFirstTimeAuth:(BOOL)firstTimeAuth {
     _authorized = YES;
     _menuOpen = NO;
-    ARApplyExternalModMenuState(NO, _overlayWin);
+    ARApplyExternalModMenuState(NO, [self overlayWindow]);
 
     [_dimBackdrop removeFromSuperview];
     _dimBackdrop = nil;
@@ -1489,6 +1572,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
         [btn setTitle:@"Reset Guest" forState:UIControlStateNormal];
         [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         btn.titleLabel.font = [UIFont monospacedSystemFontOfSize:12.0 * scale weight:UIFontWeightBold];
+        btn.layer.zPosition = 10000.0;
         btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
         ARApplyNeonPulse(btn.layer, ARRedTitleColor(0.90), NO);
         [btn addTarget:self action:@selector(onResetGuestTap) forControlEvents:UIControlEventTouchUpInside];
@@ -1505,7 +1589,6 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 - (void)onResetGuestTap {
     if (!_authorized) return;
 
-    // Oyundaki tum verileri komple temizle
     ARWipeAllGameDataCompletely();
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosResetGuestNotification" object:nil];
 
@@ -1544,7 +1627,7 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
     [[NSRunLoop mainRunLoop] addTimer:_guestExitTimer forMode:NSRunLoopCommonModes];
 }
 
-// 1 kere basinca aninda ac, 1 kere daha basinca menudeki X aksiyonu ile kapat
+// 1 kere basinca aninda ac, 1 kere daha basinca menudeki X / hide aksiyonlari ile kapat; ikon her zaman ustte kalsin
 - (void)handleIconTap {
     [self ensureFloatingIconVisible];
     if (!_authorized) {
@@ -1561,12 +1644,12 @@ static void ARApplyExternalModMenuState(BOOL visible, UIWindow *protectedWindow)
 
     if (_menuOpen) {
         [self setTopResetGuestVisible:YES];
-        ARApplyExternalModMenuState(YES, _overlayWin);
+        ARApplyExternalModMenuState(YES, win);
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 14);
     } else {
         [self setTopResetGuestVisible:NO];
-        ARTriggerExternalMenuCloseX(_overlayWin);
-        ARApplyExternalModMenuState(NO, _overlayWin);
+        ARTriggerExternalMenuCloseX(win);
+        ARApplyExternalModMenuState(NO, win);
         ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), 10);
     }
 
