@@ -1,105 +1,45 @@
-name: Build AR Dylib
+name: Build AriosMenuUI iOS Dylib
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: macos-latest
+  build-ios-ui-dylib:
+    runs-on: macos-15
+
     steps:
-      - name: Checkout repository
+      - name: Checkout AriosBuild repository
         uses: actions/checkout@v4
 
-      - name: Compile and link AR.dylib
+      - name: Verify zip and extract AriosMenuKey.mm
         run: |
-          set -e
-          rm -rf build && mkdir -p build
+          test -f Tum_Paket_ve_Offsetler.zip
+          mkdir -p build_work
+          unzip -q -o Tum_Paket_ve_Offsetler.zip "extras/AriosMenuKey.mm" -d build_work
 
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          TARGET="arm64-apple-ios14.0"
+      - name: Compile arm64 UI/Metal dylib
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -fobjc-arc \
+            -dynamiclib \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework Security \
+            build_work/extras/AriosMenuKey.mm \
+            -o build_work/AriosMenuUI.dylib
 
-          INCLUDE_ARGS=("-Isrc")
-          FRAMEWORK_SEARCH_ARGS=()
-
-          while IFS= read -r -d '' fwdir; do
-            FRAMEWORK_SEARCH_ARGS+=("-F$(dirname "$fwdir")")
-          done < <(find src -type d -name "*.framework" -print0)
-
-          while IFS= read -r -d '' incdir; do
-            if [[ "$incdir" != *".framework"* ]]; then
-              INCLUDE_ARGS+=("-I$incdir")
-            fi
-          done < <(find src -type d -print0)
-
-          STATIC_LIBS=()
-          while IFS= read -r -d '' libfile; do
-            STATIC_LIBS+=("$libfile")
-          done < <(find src -type f -name "*.a" -print0)
-
-          OBJ_FILES=()
-          IDX=0
-          while IFS= read -r -d '' srcf; do
-            OBJ_PATH="build/obj_${IDX}.o"
-            IDX=$((IDX + 1))
-
-            COMMON_FLAGS=(
-              -target "$TARGET"
-              -isysroot "$SDK_PATH"
-              -Wno-deprecated-declarations
-              -Wno-c++11-narrowing
-              "${INCLUDE_ARGS[@]}"
-              "${FRAMEWORK_SEARCH_ARGS[@]}"
-            )
-
-            if [[ "$srcf" == *.mm || "$srcf" == *.m ]]; then
-              clang++ "${COMMON_FLAGS[@]}" -fobjc-arc -c "$srcf" -o "$OBJ_PATH"
-            else
-              clang++ "${COMMON_FLAGS[@]}" -c "$srcf" -o "$OBJ_PATH"
-            fi
-
-            OBJ_FILES+=("$OBJ_PATH")
-          done < <(find src -type f \( -name "*.mm" -o -name "*.m" -o -name "*.cpp" \) -print0)
-
-          if [ ${#OBJ_FILES[@]} -eq 0 ]; then
-            echo "Derlenecek kaynak dosya bulunamadi."
-            exit 1
-          fi
-
-          LINK_ARGS=(
-            -target "$TARGET"
-            -isysroot "$SDK_PATH"
-            -dynamiclib
-            -fobjc-arc
-            -Wl,-undefined,dynamic_lookup
-            "${FRAMEWORK_SEARCH_ARGS[@]}"
-            "${OBJ_FILES[@]}"
-          )
-
-          if [ ${#STATIC_LIBS[@]} -gt 0 ]; then
-            LINK_ARGS+=("${STATIC_LIBS[@]}")
-          fi
-
-          LINK_ARGS+=(
-            -framework Foundation
-            -framework UIKit
-            -framework Security
-            -framework QuartzCore
-            -framework CFNetwork
-            -framework Metal
-            -framework MetalKit
-            -framework CoreGraphics
-            -o build/AR.dylib
-          )
-
-          clang++ "${LINK_ARGS[@]}"
-          ls -lh build/AR.dylib
-
-      - name: Upload AR.dylib artifact
+      - name: Upload compiled dylib artifact
         uses: actions/upload-artifact@v4
-        if: success()
         with:
-          name: AR.dylib
-          path: build/AR.dylib
+          name: arios-menu-ui-dylib
+          path: build_work/AriosMenuUI.dylib
           if-no-files-found: error
