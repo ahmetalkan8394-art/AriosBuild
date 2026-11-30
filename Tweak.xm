@@ -1,5 +1,27 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#include <stdint.h>
+
+// --- OFFSET TANIMLARI (Güncel offsetlerini buraya girebilirsin) ---
+#ifndef OFFSET_STANCE
+#define OFFSET_STANCE 0x0
+#endif
+
+#ifndef OFFSET_SPEED
+#define OFFSET_SPEED 0x0
+#endif
+
+#ifndef OFFSET_JUMP
+#define OFFSET_JUMP 0x0
+#endif
+
+#ifndef OFFSET_HORN
+#define OFFSET_HORN 0x0
+#endif
+
+#ifndef OFFSET_VEHICLE_Z
+#define OFFSET_VEHICLE_Z 0x0
+#endif
 
 // --- ÖZELLİK DEĞİŞKENLERİ (Switch Durumları) ---
 static bool keyVerified = false;
@@ -50,17 +72,17 @@ void new_PlayerUpdate(void *instance) {
     if (instance != NULL) {
         // Hız Hilesi: Sadece buton AÇIKSA ve EĞİLİNCE çalışır
         if (bSpeedHack) {
-            int stance = *(int *)((uintptr_t)instance + 0xOFFSET_STANCE); // Duruş offseti
+            int stance = *(int *)((uintptr_t)instance + OFFSET_STANCE); // Duruş offseti
             if (stance == 2) { // 2 = Eğilme
-                *(float *)((uintptr_t)instance + 0xOFFSET_SPEED) = 45.0f; // Hız
+                *(float *)((uintptr_t)instance + OFFSET_SPEED) = 45.0f; // Hız
             } else {
-                *(float *)((uintptr_t)instance + 0xOFFSET_SPEED) = 1.0f; // Normal
+                *(float *)((uintptr_t)instance + OFFSET_SPEED) = 1.0f; // Normal
             }
         }
 
         // Karakter Uçurma: Buton AÇIKSA zıplama değerini artırır
         if (bCharFly) {
-            *(float *)((uintptr_t)instance + 0xOFFSET_JUMP) = 500.0f;
+            *(float *)((uintptr_t)instance + OFFSET_JUMP) = 500.0f;
         }
     }
     old_PlayerUpdate(instance);
@@ -69,9 +91,9 @@ void new_PlayerUpdate(void *instance) {
 void (*old_VehicleUpdate)(void *instance);
 void new_VehicleUpdate(void *instance) {
     if (instance != NULL && bCarFly) {
-        bool isHonking = *(bool *)((uintptr_t)instance + 0xOFFSET_HORN); // Korna offseti
+        bool isHonking = *(bool *)((uintptr_t)instance + OFFSET_HORN); // Korna offseti
         if (isHonking) {
-            *(float *)((uintptr_t)instance + 0xOFFSET_VEHICLE_Z) = 1000.0f; // Uzaya fırlatma
+            *(float *)((uintptr_t)instance + OFFSET_VEHICLE_Z) = 1000.0f; // Uzaya fırlatma
         }
     }
     old_VehicleUpdate(instance);
