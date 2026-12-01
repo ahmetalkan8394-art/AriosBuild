@@ -411,14 +411,15 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
     }
 }
 
-static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
+void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
+    CGFloat sc = (CGFloat)(scale > 0 ? scale : 1.0);
 
     CGRect b = hostView.bounds;
     CGPoint centerPt = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
 
     CGFloat labelW = b.size.width - 24.0;
-    CGFloat labelH = 104.0 * scale;
+    CGFloat labelH = 104.0 * sc;
     UILabel *bigTitle = [[UILabel alloc] initWithFrame:CGRectMake(12.0,
                                                                   centerPt.y - labelH * 0.5,
                                                                   labelW,
@@ -426,7 +427,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     bigTitle.text = @"AR IOS";
     bigTitle.textAlignment = NSTextAlignmentCenter;
     bigTitle.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0];
-    bigTitle.font = [UIFont monospacedSystemFontOfSize:56.0 * scale weight:UIFontWeightBlack];
+    bigTitle.font = [UIFont monospacedSystemFontOfSize:56.0 * sc weight:UIFontWeightBlack];
     bigTitle.adjustsFontSizeToFitWidth = YES;
     bigTitle.minimumScaleFactor = 0.65;
     bigTitle.backgroundColor = [UIColor clearColor];
@@ -442,8 +443,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     NSInteger shardCount = 24;
     NSMutableArray<UIView *> *shards = [NSMutableArray arrayWithCapacity:shardCount];
     for (NSInteger i = 0; i < shardCount; i++) {
-        CGFloat sw = (18.0 + (arc4random_uniform(12))) * scale;
-        CGFloat sh = (22.0 + (arc4random_uniform(14))) * scale;
+        CGFloat sw = (18.0 + (arc4random_uniform(12))) * sc;
+        CGFloat sh = (22.0 + (arc4random_uniform(14))) * sc;
         UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(centerPt.x - sw * 0.5,
                                                                  centerPt.y - sh * 0.5,
                                                                  sw, sh)];
