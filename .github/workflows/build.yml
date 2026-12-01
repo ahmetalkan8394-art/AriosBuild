@@ -1,4 +1,4 @@
-name: Build All 1332 Files to Dylib
+name: Build All Files to Dylib
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP and verify all 1332 source files
+      - name: Extract ZIP and count ALL files (no extension filter)
         shell: bash
         run: |
           set -euo pipefail
@@ -24,7 +24,6 @@ jobs:
 
           unzip -q "src/AR_IOS_VIP_4.7_iOS_Fixed.zip" -d build_work/src
 
-          # Zip içindeki klasörü bul (tek ana klasör varsa içine gir, yoksa build_work/src kullan)
           TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
           if [ "$TOP_COUNT" -eq 1 ]; then
             SRC_ROOT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d)
@@ -33,32 +32,34 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          # Tüm derlenebilir kaynak dosyaları listele (büyük/küçük dosya ayrımı yok)
+          # ZIP içindeki TÜM dosyaları (uzantı fark etmeksizin) listele ve say
+          find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
+          ALL_COUNT=$(wc -l < build_work/all_files.list | tr -d ' ')
+          echo "ZIP icindeki TOPLAM dosya sayisi (tum uzantilar): $ALL_COUNT"
+
+          # Derlenebilir kaynak dosyaları listele
           find "$SRC_ROOT" -type f \( \
             -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
             -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
           \) | LC_ALL=C sort > build_work/sources.list
 
-          TOTAL_SRC=$(wc -l < build_work/sources.list | tr -d ' ')
-          echo "Bulunan kaynak dosya sayisi: $TOTAL_SRC"
-          if [ "$TOTAL_SRC" -ne 1332 ]; then
-            echo "UYARI: Beklenen 1332 dosya yerine $TOTAL_SRC dosya bulundu!"
-          fi
+          SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
+          echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
 
-      - name: Compile EVERY file (no skip) and link single .dylib
+      - name: Compile source files and link single .dylib
         shell: bash
         run: |
           set -euo pipefail
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p build_work/objs
 
-          # iOS arm64 ortak bayrakları (tüm klasörleri include et)
           COMMON_FLAGS=(
             -arch arm64
             -isysroot "$SDK_PATH"
             -miphoneos-version-min=14.0
             -fPIC
             -fvisibility=hidden
+            -fobjc-arc
             -w
           )
 
@@ -95,23 +96,14 @@ jobs:
               c|m)
                 clang "${C_FLAGS[@]}" -c "$src_file" -o "$obj_file"
                 ;;
-              *)
-                echo "Bilinmeyen uzanti (atlandi): $src_file"
-                continue
-                ;;
             esac
 
             echo "$obj_file" >> "$OBJ_LIST"
-
-            if (( IDX % 100 == 0 )); then
-              echo "Derlendi: $IDX dosya..."
-            fi
           done < build_work/sources.list
 
           OBJ_COUNT=$(wc -l < "$OBJ_LIST" | tr -d ' ')
-          echo "Toplam derlenen .o sayisi: $OBJ_COUNT"
+          echo "Derlenen toplam nesne (.o) sayisi: $OBJ_COUNT"
 
-          # Tüm .o dosyalarını tek seferde tek bir .dylib olarak birleştir
           xargs clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
