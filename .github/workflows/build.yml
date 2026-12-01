@@ -32,12 +32,10 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          # ZIP icindeki TUM dosyalar (uzanti fark etmeksizin)
           find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
           ALL_COUNT=$(wc -l < build_work/all_files.list | tr -d ' ')
           echo "ZIP icindeki TOPLAM dosya sayisi (tum uzantilar): $ALL_COUNT"
 
-          # Derlenebilir kaynak dosyalar
           find "$SRC_ROOT" -type f \( \
             -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
             -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
@@ -46,53 +44,88 @@ jobs:
           SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
           echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
 
-          # LUCFER-XO_Basic.hpp ve TArray uyumlulugunu hazirla
-          TARGET_HEADER="$SRC_ROOT/SDK/LUCFER-XO_Basic.hpp"
-          mkdir -p "$(dirname "$TARGET_HEADER")"
-          if [ ! -f "$TARGET_HEADER" ]; then
-            FOUND_HEADER=$(find "$SRC_ROOT" -type f \( -iname "*LUCFER*Basic*" -o -iname "*LUCFER*" \) ! -path "$TARGET_HEADER" | head -n 1 || true)
-            if [ -n "$FOUND_HEADER" ]; then
-              cp "$FOUND_HEADER" "$TARGET_HEADER"
-            else
-              printf '#pragma once\n' > "$TARGET_HEADER"
-            fi
-          fi
+          python3 - "$SRC_ROOT" <<'PYEOF'
+          import os
+          import re
+          import shutil
+          import sys
 
-          TARRAY_HDR=$(grep -rn "template\s*<.*class\s*TArray" "$SRC_ROOT" --include="*.h" --include="*.hpp" 2>/dev/null | head -n 1 | cut -d: -f1 || true)
-          TMP_HDR="build_work/basic_patched.hpp"
+          src_root = sys.argv[1]
+          target_header = os.path.join(src_root, "SDK", "LUCFER-XO_Basic.hpp")
+          os.makedirs(os.path.dirname(target_header), exist_ok=True)
 
-          {
-            printf '#pragma once\n'
-            printf '#include <cstddef>\n'
-            printf '#include <cstdint>\n'
-            printf '#include <vector>\n'
-            if [ -n "$TARRAY_HDR" ]; then
-              printf '#include "%s"\n' "$TARRAY_HDR"
-            fi
-            cat << 'TARRAY_EOF'
-#ifndef TARRAY_FALLBACK_DEFINED
-#define TARRAY_FALLBACK_DEFINED
-template <typename InElementType, typename InAllocator = void>
-class TArray {
-public:
-  using ElementType = InElementType;
-  TArray() = default;
-  int Num() const { return static_cast<int>(data_.size()); }
-  bool IsValidIndex(int idx) const { return idx >= 0 && idx < Num(); }
-  InElementType& operator[](int idx) { return data_[idx]; }
-  const InElementType& operator[](int idx) const { return data_[idx]; }
-  void Add(const InElementType& item) { data_.push_back(item); }
-  void Empty() { data_.clear(); }
-  InElementType* GetData() { return data_.empty() ? nullptr : data_.data(); }
-  const InElementType* GetData() const { return data_.empty() ? nullptr : data_.data(); }
-private:
-  std::vector<InElementType> data_;
-};
-#endif
-TARRAY_EOF
-            cat "$TARGET_HEADER"
-          } > "$TMP_HDR"
-          mv "$TMP_HDR" "$TARGET_HEADER"
+          orig_content = ""
+          if os.path.isfile(target_header):
+              with open(target_header, "r", encoding="utf-8", errors="ignore") as f:
+                  orig_content = f.read()
+          else:
+              for root, _, files in os.walk(src_root):
+                  for name in sorted(files):
+                      low = name.lower()
+                      if "lucfer" in low and (low.endswith(".h") or low.endswith(".hpp")):
+                          cand = os.path.join(root, name)
+                          if os.path.abspath(cand) != os.path.abspath(target_header):
+                              with open(cand, "r", encoding="utf-8", errors="ignore") as f:
+                                  orig_content = f.read()
+                              break
+                  if orig_content:
+                      break
+
+          tarray_include = ""
+          pattern = re.compile(r"template\s*<[^>]*class\s+TArray")
+          for root, _, files in os.walk(src_root):
+              for name in sorted(files):
+                  low = name.lower()
+                  if low.endswith(".h") or low.endswith(".hpp"):
+                      full = os.path.join(root, name)
+                      try:
+                          with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                              txt = f.read()
+                          if pattern.search(txt):
+                              tarray_include = f'#include "{full}"\n'
+                              break
+                      except OSError:
+                          pass
+              if tarray_include:
+                  break
+
+          fallback_block = """
+          #ifndef TARRAY_FALLBACK_DEFINED
+          #define TARRAY_FALLBACK_DEFINED
+          template <typename InElementType, typename InAllocator = void>
+          class TArray {
+          public:
+            using ElementType = InElementType;
+            TArray() = default;
+            int Num() const { return static_cast<int>(data_.size()); }
+            bool IsValidIndex(int idx) const { return idx >= 0 && idx < Num(); }
+            InElementType& operator[](int idx) { return data_[idx]; }
+            const InElementType& operator[](int idx) const { return data_[idx]; }
+            void Add(const InElementType& item) { data_.push_back(item); }
+            void Empty() { data_.clear(); }
+            InElementType* GetData() { return data_.empty() ? nullptr : data_.data(); }
+            const InElementType* GetData() const { return data_.empty() ? nullptr : data_.data(); }
+          private:
+            std::vector<InElementType> data_;
+          };
+          #endif
+          """
+
+          final_content = (
+              "#pragma once\n"
+              "#include <cstddef>\n"
+              "#include <cstdint>\n"
+              "#include <vector>\n"
+              + tarray_include
+              + fallback_block
+              + "\n"
+              + orig_content
+          )
+
+          with open(target_header, "w", encoding="utf-8") as f:
+              f.write(final_content)
+          print("SDK/LUCFER-XO_Basic.hpp hazirlandi:", target_header)
+          PYEOF
 
       - name: Compile source files and link single .dylib
         shell: bash
