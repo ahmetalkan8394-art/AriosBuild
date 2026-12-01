@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP and count ALL files (no extension filter)
+      - name: Extract ZIP, inspect SDK paths, and count all files
         shell: bash
         run: |
           set -euo pipefail
@@ -32,12 +32,12 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          # ZIP içindeki TÜM dosyaları (uzantı fark etmeksizin) listele ve say
+          # ZIP icindeki TUM dosyalar (uzanti fark etmeksizin)
           find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
           ALL_COUNT=$(wc -l < build_work/all_files.list | tr -d ' ')
           echo "ZIP icindeki TOPLAM dosya sayisi (tum uzantilar): $ALL_COUNT"
 
-          # Derlenebilir kaynak dosyaları listele
+          # Derlenebilir kaynak dosyalar
           find "$SRC_ROOT" -type f \( \
             -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
             -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
@@ -45,6 +45,10 @@ jobs:
 
           SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
           echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
+
+          echo "--- SDK ve LUCFER baslik arama ---"
+          find "$SRC_ROOT" -maxdepth 4 -iname "*LUCFER*" || true
+          find "$SRC_ROOT" -maxdepth 4 -type d -iname "SDK" || true
 
       - name: Compile source files and link single .dylib
         shell: bash
@@ -61,11 +65,18 @@ jobs:
             -fvisibility=hidden
             -fobjc-arc
             -w
+            -I"$SRC_ROOT"
           )
 
+          # Tum alt klasorleri ve SDK klasorunun ust dizinlerini include yoluna ekle
           while IFS= read -r -d '' inc_dir; do
             COMMON_FLAGS+=("-I$inc_dir")
           done < <(find "$SRC_ROOT" -type d -print0)
+
+          while IFS= read -r -d '' sdk_dir; do
+            parent_dir=$(dirname "$sdk_dir")
+            COMMON_FLAGS+=("-I$parent_dir")
+          done < <(find "$SRC_ROOT" -type d -iname "SDK" -print0)
 
           CPP_FLAGS=(
             "${COMMON_FLAGS[@]}"
@@ -110,6 +121,11 @@ jobs:
             -miphoneos-version-min=14.0 \
             -dynamiclib \
             -Wl,-dead_strip \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework QuartzCore \
+            -framework CoreGraphics \
             -o out_dylib/AR_IOS_VIP_4.7.dylib < "$OBJ_LIST"
 
           ls -lh out_dylib/AR_IOS_VIP_4.7.dylib
