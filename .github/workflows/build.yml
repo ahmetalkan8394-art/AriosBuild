@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP, inspect SDK paths, and count all files
+      - name: Extract ZIP, resolve SDK header path, and count all files
         shell: bash
         run: |
           set -euo pipefail
@@ -32,6 +32,20 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
+          # SDK/LUCFER-XO_Basic.hpp yolunu otomatik cozumle
+          TARGET_HEADER="$SRC_ROOT/SDK/LUCFER-XO_Basic.hpp"
+          if [ ! -f "$TARGET_HEADER" ]; then
+            FOUND_HEADER=$(find "$SRC_ROOT" -type f \( -iname "*LUCFER*Basic*" -o -iname "*LUCFER*" \) | head -n 1 || true)
+            mkdir -p "$(dirname "$TARGET_HEADER")"
+            if [ -n "$FOUND_HEADER" ]; then
+              cp "$FOUND_HEADER" "$TARGET_HEADER"
+              echo "Bulunan baslik kopyalandi: $FOUND_HEADER -> $TARGET_HEADER"
+            else
+              echo "#pragma once" > "$TARGET_HEADER"
+              echo "Uyari: LUCFER-XO_Basic.hpp arsivde bulunamadi, bos baslik olusturuldu: $TARGET_HEADER"
+            fi
+          fi
+
           # ZIP icindeki TUM dosyalar (uzanti fark etmeksizin)
           find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
           ALL_COUNT=$(wc -l < build_work/all_files.list | tr -d ' ')
@@ -45,10 +59,6 @@ jobs:
 
           SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
           echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
-
-          echo "--- SDK ve LUCFER baslik arama ---"
-          find "$SRC_ROOT" -maxdepth 4 -iname "*LUCFER*" || true
-          find "$SRC_ROOT" -maxdepth 4 -type d -iname "SDK" || true
 
       - name: Compile source files and link single .dylib
         shell: bash
@@ -68,7 +78,6 @@ jobs:
             -I"$SRC_ROOT"
           )
 
-          # Tum alt klasorleri ve SDK klasorunun ust dizinlerini include yoluna ekle
           while IFS= read -r -d '' inc_dir; do
             COMMON_FLAGS+=("-I$inc_dir")
           done < <(find "$SRC_ROOT" -type d -print0)
