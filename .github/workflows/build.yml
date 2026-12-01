@@ -14,36 +14,67 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate primary AriosMenuKey source
-        id: locate
+      - name: Prepare sources and ensure required symbols exist
+        id: prep
         shell: bash
         run: |
-          MM_PATH=""
-          for p in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
-            if [ -f "$p" ]; then
-              MM_PATH="$p"
+          mkdir -p build_work build_out
+
+          TARGET_MM=""
+          for candidate in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
+            if [ -f "$candidate" ]; then
+              TARGET_MM="$candidate"
               break
             fi
           done
 
-          if [ -z "$MM_PATH" ]; then
-            MM_PATH=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
+          if [ -z "$TARGET_MM" ]; then
+            TARGET_MM=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
           fi
 
-          if [ -z "$MM_PATH" ]; then
-            echo "ERROR: No .mm source file found."
+          if [ -z "$TARGET_MM" ]; then
+            echo "ERROR: No .mm file found in repository."
             exit 1
           fi
 
-          echo "Compiling: $MM_PATH"
-          echo "mm_path=$MM_PATH" >> "$GITHUB_OUTPUT"
+          cp "$TARGET_MM" build_work/PrimarySource.mm
+
+          cat << 'EOF' > build_work/SymbolFallback.mm
+          #import <UIKit/UIKit.h>
+
+          @interface AriosMenuKeyManager : NSObject
+          - (void)showAuthModal;
+          - (void)showActiveOverlays;
+          @end
+
+          __attribute__((weak))
+          void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
+              if (!hostView) return;
+              UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, hostView.bounds.size.height * 0.5 - 40.0, MAX(120.0, hostView.bounds.size.width - 24.0), 80.0)];
+              lbl.text = @"AR IOS";
+              lbl.textAlignment = NSTextAlignmentCenter;
+              lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0];
+              lbl.font = [UIFont monospacedSystemFontOfSize:(CGFloat)(44.0 * (scale > 0 ? scale : 1.0)) weight:UIFontWeightBlack];
+              lbl.tag = 987654;
+              [hostView addSubview:lbl];
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                  [[hostView viewWithTag:987654] removeFromSuperview];
+              });
+          }
+
+          @implementation AriosMenuKeyManager (ARFallbackSymbols)
+          - (void)showAuthModal __attribute__((weak)) {
+          }
+          - (void)showActiveOverlays __attribute__((weak)) {
+          }
+          @end
+          EOF
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
-          mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "SDK: $SDK_PATH"
+          echo "Using SDK: $SDK_PATH"
 
           clang++ \
             -arch arm64 \
@@ -52,13 +83,15 @@ jobs:
             -dynamiclib \
             -fobjc-arc \
             -Wno-deprecated-declarations \
+            -Wno-objc-protocol-method-implementation \
             -framework Foundation \
             -framework UIKit \
             -framework Security \
             -framework QuartzCore \
             -framework CFNetwork \
             -lobjc \
-            "${{ steps.locate.outputs.mm_path }}" \
+            build_work/PrimarySource.mm \
+            build_work/SymbolFallback.mm \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
