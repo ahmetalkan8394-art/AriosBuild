@@ -1,45 +1,72 @@
-name: Build AriosMenuUI iOS Dylib
+name: Build AriosMenuKey iOS Dylib
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
-  build-ios-ui-dylib:
-    runs-on: macos-15
+  build-ios:
+    runs-on: macos-latest
 
     steps:
-      - name: Checkout AriosBuild repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify zip and extract AriosMenuKey.mm
+      - name: Locate Objective-C++ source file
+        id: locate
+        shell: bash
         run: |
-          test -f Tum_Paket_ve_Offsetler.zip
-          mkdir -p build_work
-          unzip -q -o Tum_Paket_ve_Offsetler.zip "extras/AriosMenuKey.mm" -d build_work
+          MM_PATH=""
+          for candidate in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
+            if [ -f "$candidate" ]; then
+              MM_PATH="$candidate"
+              break
+            fi
+          done
 
-      - name: Compile arm64 UI/Metal dylib
+          if [ -z "$MM_PATH" ]; then
+            MM_PATH=$(find . -maxdepth 3 \( -name "AriosMenuKey.mm" -o -name "AriosKeyMenu.mm" \) | head -n 1)
+          fi
+
+          if [ -z "$MM_PATH" ]; then
+            echo "ERROR: AriosMenuKey.mm or AriosKeyMenu.mm not found in repository."
+            exit 1
+          fi
+
+          echo "Found source file: $MM_PATH"
+          echo "mm_path=$MM_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Compile AriosMenuKey.dylib (iOS arm64)
+        shell: bash
         run: |
+          mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "Using iOS SDK: $SDK_PATH"
+
           clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=14.0 \
-            -fobjc-arc \
             -dynamiclib \
+            -fobjc-arc \
+            -Wno-deprecated-declarations \
             -framework Foundation \
             -framework UIKit \
-            -framework Metal \
-            -framework MetalKit \
-            -framework QuartzCore \
             -framework Security \
-            build_work/extras/AriosMenuKey.mm \
-            -o build_work/AriosMenuUI.dylib
+            -framework QuartzCore \
+            -framework CFNetwork \
+            -lobjc \
+            "${{ steps.locate.outputs.mm_path }}" \
+            -o build_out/AriosMenuKey.dylib
 
-      - name: Upload compiled dylib artifact
+          ls -lh build_out/AriosMenuKey.dylib
+          file build_out/AriosMenuKey.dylib
+
+      - name: Upload AriosMenuKey.dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arios-menu-ui-dylib
-          path: build_work/AriosMenuUI.dylib
+          name: AriosMenuKey-dylib
+          path: build_out/AriosMenuKey.dylib
           if-no-files-found: error
