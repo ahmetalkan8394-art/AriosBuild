@@ -1,170 +1,131 @@
-name: Build AriosMenuKey iOS Dylib
+name: Build All 1332 Files to Dylib
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    paths:
+      - 'src/AR_IOS_VIP_4.7_iOS_Fixed.zip'
+      - '.github/workflows/build.yml'
 
 jobs:
-  build-ios:
-    runs-on: macos-latest
+  build-dylib:
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract zip and collect every file
+      - name: Extract ZIP and verify all 1332 source files
         shell: bash
         run: |
-          set -e
-          rm -rf build_work build_out
-          mkdir -p build_work/extracted build_work/inc build_work/objs build_out
+          set -euo pipefail
+          rm -rf build_work out_dylib
+          mkdir -p build_work/src out_dylib
 
-          ZIP_PATH=""
-          for candidate in "src/AR_IOS_VIP_4.7_iOS_Full.zip" "AR_IOS_VIP_4.7_iOS_Full.zip"; do
-            if [ -f "$candidate" ]; then
-              ZIP_PATH="$candidate"
-              break
-            fi
-          done
+          unzip -q "src/AR_IOS_VIP_4.7_iOS_Fixed.zip" -d build_work/src
 
-          if [ -z "$ZIP_PATH" ]; then
-            ZIP_PATH=$(find . -maxdepth 4 -name "*.zip" | sort | head -n 1)
+          # Zip içindeki klasörü bul (tek ana klasör varsa içine gir, yoksa build_work/src kullan)
+          TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+          if [ "$TOP_COUNT" -eq 1 ]; then
+            SRC_ROOT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d)
+          else
+            SRC_ROOT="build_work/src"
+          fi
+          echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
+
+          # Tüm derlenebilir kaynak dosyaları listele (büyük/küçük dosya ayrımı yok)
+          find "$SRC_ROOT" -type f \( \
+            -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
+            -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
+          \) | LC_ALL=C sort > build_work/sources.list
+
+          TOTAL_SRC=$(wc -l < build_work/sources.list | tr -d ' ')
+          echo "Bulunan kaynak dosya sayisi: $TOTAL_SRC"
+          if [ "$TOTAL_SRC" -ne 1332 ]; then
+            echo "UYARI: Beklenen 1332 dosya yerine $TOTAL_SRC dosya bulundu!"
           fi
 
-          if [ -z "$ZIP_PATH" ]; then
-            echo "ERROR: Zip file not found."
-            exit 1
-          fi
-
-          unzip -q -o "$ZIP_PATH" -d build_work/extracted
-
-          PKG_DIR=$(find build_work/extracted -maxdepth 4 -type d -name "AR_IOS_VIP_4.7_iOS" | head -n 1)
-          if [ -z "$PKG_DIR" ]; then
-            PKG_DIR="build_work/extracted"
-          fi
-
-          find "$PKG_DIR" -type f \( -name "*.h" -o -name "*.hpp" -o -name "*.inc" -o -name "*.inl" \) -exec cp -f {} build_work/inc/ \; 2>/dev/null || true
-
-          find "$PKG_DIR" -type f \( -name "*.cpp" -o -name "*.mm" -o -name "*.c" -o -name "*.m" \) | sort > build_work/all_sources.txt
-          echo "Found source files: $(wc -l < build_work/all_sources.txt)"
-
-          if [ ! -s build_work/all_sources.txt ]; then
-            echo "ERROR: No source files found."
-            exit 1
-          fi
-
-          cat << 'EOF' > build_work/fallback_impl.mm
-          #import <UIKit/UIKit.h>
-          #import <CoreGraphics/CoreGraphics.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-
-          __attribute__((weak))
-          void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, bool flicker) {
-              if (!layer) return;
-              UIColor *col = glowColor ?: [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:0.9];
-              layer.shadowColor = col.CGColor;
-              layer.shadowOffset = CGSizeMake(0.0, 0.0);
-              layer.shadowRadius = 10.0;
-              layer.shadowOpacity = flicker ? 0.65f : 0.85f;
-          }
-
-          __attribute__((weak))
-          void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
-              if (!hostView || hostView.bounds.size.width <= 0.0 || hostView.bounds.size.height <= 0.0) return;
-              CGFloat sc = (CGFloat)(scale > 0.0 ? scale : 1.0);
-              CGFloat w = hostView.bounds.size.width;
-              CGFloat h = hostView.bounds.size.height;
-              UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, h * 0.5 - 45.0 * sc, MAX(120.0, w - 24.0), 90.0 * sc)];
-              lbl.text = @"AR IOS";
-              lbl.textAlignment = NSTextAlignmentCenter;
-              lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0];
-              lbl.font = [UIFont monospacedSystemFontOfSize:48.0 * sc weight:UIFontWeightBlack];
-              lbl.tag = 987654;
-              [hostView addSubview:lbl];
-              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                  [[hostView viewWithTag:987654] removeFromSuperview];
-              });
-          }
-
-          static void ARNoopImp(id self, SEL _cmd) {
-              (void)self;
-              (void)_cmd;
-          }
-
-          __attribute__((constructor))
-          static void ARAttachFallbackSelectors(void) {
-              Class cls = objc_getClass("AriosMenuKeyManager");
-              if (!cls) return;
-              SEL s1 = sel_registerName("showAuthModal");
-              SEL s2 = sel_registerName("showActiveOverlays");
-              if (!class_getInstanceMethod(cls, s1)) {
-                  class_addMethod(cls, s1, (IMP)ARNoopImp, "v@:");
-              }
-              if (!class_getInstanceMethod(cls, s2)) {
-                  class_addMethod(cls, s2, (IMP)ARNoopImp, "v@:");
-              }
-          }
-          EOF
-
-      - name: Compile every file without skipping and link single AriosMenuKey.dylib
+      - name: Compile EVERY file (no skip) and link single .dylib
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p build_work/objs
 
-          FLAGS=(
+          # iOS arm64 ortak bayrakları (tüm klasörleri include et)
+          COMMON_FLAGS=(
             -arch arm64
             -isysroot "$SDK_PATH"
             -miphoneos-version-min=14.0
-            -fobjc-arc
-            -Ibuild_work/inc
-            -Wno-everything
+            -fPIC
+            -fvisibility=hidden
+            -w
           )
 
-          idx=0
-          while IFS= read -r src; do
-            [ -z "$src" ] && continue
-            idx=$((idx + 1))
-            base=$(basename "$src")
-            obj="build_work/objs/src_${idx}.o"
-            echo "[$idx] Compiling $base"
-            clang++ "${FLAGS[@]}" -c "$src" -o "$obj"
-          done < build_work/all_sources.txt
+          while IFS= read -r -d '' inc_dir; do
+            COMMON_FLAGS+=("-I$inc_dir")
+          done < <(find "$SRC_ROOT" -type d -print0)
 
-          clang++ "${FLAGS[@]}" -c build_work/fallback_impl.mm -o build_work/objs/fallback.o
+          CPP_FLAGS=(
+            "${COMMON_FLAGS[@]}"
+            -std=c++17
+            -fno-exceptions
+            -fno-rtti
+          )
 
-          OBJ_FILES=()
-          for o in build_work/objs/*.o; do
-            [ -f "$o" ] && OBJ_FILES+=("$o")
-          done
+          C_FLAGS=(
+            "${COMMON_FLAGS[@]}"
+            -std=c11
+          )
 
-          clang++ \
+          OBJ_LIST="build_work/objects.list"
+          : > "$OBJ_LIST"
+
+          IDX=0
+          while IFS= read -r src_file; do
+            IDX=$((IDX + 1))
+            obj_file="build_work/objs/file_${IDX}.o"
+            ext="${src_file##*.}"
+            ext_lower=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+
+            case "$ext_lower" in
+              cpp|cc|cxx|mm)
+                clang++ "${CPP_FLAGS[@]}" -c "$src_file" -o "$obj_file"
+                ;;
+              c|m)
+                clang "${C_FLAGS[@]}" -c "$src_file" -o "$obj_file"
+                ;;
+              *)
+                echo "Bilinmeyen uzanti (atlandi): $src_file"
+                continue
+                ;;
+            esac
+
+            echo "$obj_file" >> "$OBJ_LIST"
+
+            if (( IDX % 100 == 0 )); then
+              echo "Derlendi: $IDX dosya..."
+            fi
+          done < build_work/sources.list
+
+          OBJ_COUNT=$(wc -l < "$OBJ_LIST" | tr -d ' ')
+          echo "Toplam derlenen .o sayisi: $OBJ_COUNT"
+
+          # Tüm .o dosyalarını tek seferde tek bir .dylib olarak birleştir
+          xargs clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=14.0 \
             -dynamiclib \
-            -fobjc-arc \
-            -framework Foundation \
-            -framework UIKit \
-            -framework CoreGraphics \
-            -framework Security \
-            -framework QuartzCore \
-            -framework CFNetwork \
-            -framework Metal \
-            -framework MetalKit \
-            -lobjc \
-            "${OBJ_FILES[@]}" \
-            -o build_out/AriosMenuKey.dylib
+            -Wl,-dead_strip \
+            -o out_dylib/AR_IOS_VIP_4.7.dylib < "$OBJ_LIST"
 
-          ls -lh build_out/AriosMenuKey.dylib
-          file build_out/AriosMenuKey.dylib
+          ls -lh out_dylib/AR_IOS_VIP_4.7.dylib
+          file out_dylib/AR_IOS_VIP_4.7.dylib
 
-      - name: Upload AriosMenuKey.dylib artifact
+      - name: Upload built .dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AriosMenuKey-dylib
-          path: build_out/AriosMenuKey.dylib
+          name: AR_IOS_VIP_4.7_dylib
+          path: out_dylib/AR_IOS_VIP_4.7.dylib
           if-no-files-found: error
