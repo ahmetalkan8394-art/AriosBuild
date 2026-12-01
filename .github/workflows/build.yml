@@ -14,7 +14,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare sources and inject missing symbol definitions
+      - name: Prepare sources and inject only missing symbols safely
         id: prep
         shell: bash
         run: |
@@ -26,14 +26,25 @@ jobs:
           if [ -z "$TARGET_MM" ]; then
             TARGET_MM=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
           fi
-          test -n "$TARGET_MM" && cp "$TARGET_MM" build_work/PrimarySource.mm
-          printf '\n@interface AriosMenuKeyManager : NSObject\n- (void)showAuthModal;\n- (void)showActiveOverlays;\n@end\n__attribute__((weak)) void ARPlayGlassConvergeTitle(UIView *hostView, double scale) { if (!hostView) return; UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, hostView.bounds.size.height * 0.5 - 40.0, MAX(120.0, hostView.bounds.size.width - 24.0), 80.0)]; lbl.text = @"AR IOS"; lbl.textAlignment = NSTextAlignmentCenter; lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0]; lbl.font = [UIFont monospacedSystemFontOfSize:(CGFloat)(44.0 * (scale > 0 ? scale : 1.0)) weight:UIFontWeightBlack]; lbl.tag = 987654; [hostView addSubview:lbl]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [[hostView viewWithTag:987654] removeFromSuperview]; }); }\n@implementation AriosMenuKeyManager (ARFallbackSymbols)\n- (void)showAuthModal __attribute__((weak)) {}\n- (void)showActiveOverlays __attribute__((weak)) {}\n@end\n' >> build_work/PrimarySource.mm
+          if [ -z "$TARGET_MM" ]; then
+            echo "ERROR: No .mm file found."
+            exit 1
+          fi
+          cp "$TARGET_MM" build_work/PrimarySource.mm
+
+          if ! grep -q "ARPlayGlassConvergeTitle" build_work/PrimarySource.mm; then
+            printf '\nvoid ARPlayGlassConvergeTitle(UIView *hostView, double scale) { if (!hostView) return; UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, hostView.bounds.size.height * 0.5 - 40.0, MAX(120.0, hostView.bounds.size.width - 24.0), 80.0)]; lbl.text = @"AR IOS"; lbl.textAlignment = NSTextAlignmentCenter; lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0]; lbl.font = [UIFont monospacedSystemFontOfSize:(CGFloat)(44.0 * (scale > 0 ? scale : 1.0)) weight:UIFontWeightBlack]; lbl.tag = 987654; [hostView addSubview:lbl]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [[hostView viewWithTag:987654] removeFromSuperview]; }); }\n' >> build_work/PrimarySource.mm
+          fi
+
+          if ! grep -q "showAuthModal" build_work/PrimarySource.mm || ! grep -q "showActiveOverlays" build_work/PrimarySource.mm; then
+            printf '\n@interface AriosMenuKeyManager (ARMissingHooks)\n- (void)showAuthModal;\n- (void)showActiveOverlays;\n@end\n@implementation AriosMenuKeyManager (ARMissingHooks)\n- (void)showAuthModal {}\n- (void)showActiveOverlays {}\n@end\n' >> build_work/PrimarySource.mm
+          fi
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang++ -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -Wno-deprecated-declarations -Wno-objc-protocol-method-implementation -framework Foundation -framework UIKit -framework Security -framework QuartzCore -framework CFNetwork -lobjc build_work/PrimarySource.mm -o build_out/AriosMenuKey.dylib
+          clang++ -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -Wno-deprecated-declarations -framework Foundation -framework UIKit -framework Security -framework QuartzCore -framework CFNetwork -lobjc build_work/PrimarySource.mm -o build_out/AriosMenuKey.dylib
           ls -lh build_out/AriosMenuKey.dylib
           file build_out/AriosMenuKey.dylib
 
