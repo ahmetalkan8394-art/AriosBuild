@@ -51,37 +51,68 @@ jobs:
           import sys
 
           src_root = sys.argv[1]
-          target_header = os.path.join(src_root, "SDK", "LUCFER-XO_Basic.hpp")
-          os.makedirs(os.path.dirname(target_header), exist_ok=True)
+          sdk_dir = os.path.join(src_root, "SDK")
+          os.makedirs(sdk_dir, exist_ok=True)
 
-          orig_content = ""
-          if os.path.isfile(target_header):
-              with open(target_header, "r", encoding="utf-8", errors="ignore") as f:
-                  orig_content = f.read()
-          else:
-              for root, _, files in os.walk(src_root):
-                  for name in sorted(files):
-                      low = name.lower()
-                      if "lucfer" in low and (low.endswith(".h") or low.endswith(".hpp")):
-                          cand = os.path.join(root, name)
-                          if os.path.abspath(cand) != os.path.abspath(target_header):
-                              with open(cand, "r", encoding="utf-8", errors="ignore") as f:
-                                  orig_content = f.read()
-                              break
-                  if orig_content:
-                      break
-
-          tarray_include = ""
-          pattern = re.compile(r"template\s*<[^>]*class\s+TArray")
+          # Arsivdeki tum baslik dosyalarini isim -> tam yol olarak indeksle
+          header_index = {}
           for root, _, files in os.walk(src_root):
               for name in sorted(files):
                   low = name.lower()
-                  if low.endswith(".h") or low.endswith(".hpp"):
+                  if low.endswith((".h", ".hpp", ".hxx")):
+                      header_index.setdefault(low, []).append(os.path.join(root, name))
+
+          # Kaynak ve baslik dosyalardaki #include "SDK/..." ve #include "LUCFER..." referanslarini tara
+          inc_pattern = re.compile(r'#\s*include\s*"([^"]+)"')
+          referenced = set()
+          for root, _, files in os.walk(src_root):
+              for name in files:
+                  if name.lower().endswith((".h", ".hpp", ".hxx", ".cpp", ".cc", ".cxx", ".c", ".mm", ".m")):
                       full = os.path.join(root, name)
                       try:
                           with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                              content = f.read()
+                          for m in inc_pattern.finditer(content):
+                              inc_path = m.group(1)
+                              if inc_path.startswith("SDK/") or "LUCFER" in inc_path or "lucfer" in inc_path:
+                                  referenced.add(inc_path)
+                      except OSError:
+                          pass
+
+          for inc_path in sorted(referenced):
+              rel_target = inc_path[4:] if inc_path.startswith("SDK/") else inc_path
+              dest_path = os.path.join(sdk_dir, rel_target)
+              os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+              if not os.path.exists(dest_path):
+                  base_low = os.path.basename(dest_path).lower()
+                  matches = [p for p in header_index.get(base_low, []) if os.path.abspath(p) != os.path.abspath(dest_path)]
+                  if matches:
+                      shutil.copy2(matches[0], dest_path)
+                      print(f"Kopyalandi: {matches[0]} -> {dest_path}")
+                  else:
+                      with open(dest_path, "w", encoding="utf-8") as f:
+                          f.write("#pragma once\n")
+                      print(f"Eksik baslik icin stub olusturuldu: {dest_path}")
+
+          # LUCFER-XO_Basic.hpp icerisine TArray uyumlulugu ekle
+          basic_header = os.path.join(sdk_dir, "LUCFER-XO_Basic.hpp")
+          orig_basic = ""
+          if os.path.isfile(basic_header):
+              with open(basic_header, "r", encoding="utf-8", errors="ignore") as f:
+                  orig_basic = f.read()
+
+          tarray_include = ""
+          tarray_re = re.compile(r"template\s*<[^>]*class\s+TArray")
+          for root, _, files in os.walk(src_root):
+              for name in sorted(files):
+                  if name.lower().endswith((".h", ".hpp", ".hxx")):
+                      full = os.path.join(root, name)
+                      if os.path.abspath(full) == os.path.abspath(basic_header):
+                          continue
+                      try:
+                          with open(full, "r", encoding="utf-8", errors="ignore") as f:
                               txt = f.read()
-                          if pattern.search(txt):
+                          if tarray_re.search(txt):
                               tarray_include = f'#include "{full}"\n'
                               break
                       except OSError:
@@ -89,42 +120,41 @@ jobs:
               if tarray_include:
                   break
 
-          fallback_block = """
-          #ifndef TARRAY_FALLBACK_DEFINED
-          #define TARRAY_FALLBACK_DEFINED
-          template <typename InElementType, typename InAllocator = void>
-          class TArray {
-          public:
-            using ElementType = InElementType;
-            TArray() = default;
-            int Num() const { return static_cast<int>(data_.size()); }
-            bool IsValidIndex(int idx) const { return idx >= 0 && idx < Num(); }
-            InElementType& operator[](int idx) { return data_[idx]; }
-            const InElementType& operator[](int idx) const { return data_[idx]; }
-            void Add(const InElementType& item) { data_.push_back(item); }
-            void Empty() { data_.clear(); }
-            InElementType* GetData() { return data_.empty() ? nullptr : data_.data(); }
-            const InElementType* GetData() const { return data_.empty() ? nullptr : data_.data(); }
-          private:
-            std::vector<InElementType> data_;
-          };
-          #endif
-          """
+          fallback_tarray = (
+              "#ifndef TARRAY_FALLBACK_DEFINED\n"
+              "#define TARRAY_FALLBACK_DEFINED\n"
+              "template <typename InElementType, typename InAllocator = void>\n"
+              "class TArray {\n"
+              "public:\n"
+              "  using ElementType = InElementType;\n"
+              "  TArray() = default;\n"
+              "  int Num() const { return static_cast<int>(data_.size()); }\n"
+              "  bool IsValidIndex(int idx) const { return idx >= 0 && idx < Num(); }\n"
+              "  InElementType& operator[](int idx) { return data_[idx]; }\n"
+              "  const InElementType& operator[](int idx) const { return data_[idx]; }\n"
+              "  void Add(const InElementType& item) { data_.push_back(item); }\n"
+              "  void Empty() { data_.clear(); }\n"
+              "  InElementType* GetData() { return data_.empty() ? nullptr : data_.data(); }\n"
+              "  const InElementType* GetData() const { return data_.empty() ? nullptr : data_.data(); }\n"
+              "private:\n"
+              "  std::vector<InElementType> data_;\n"
+              "};\n"
+              "#endif\n"
+          )
 
-          final_content = (
+          patched_basic = (
               "#pragma once\n"
               "#include <cstddef>\n"
               "#include <cstdint>\n"
               "#include <vector>\n"
               + tarray_include
-              + fallback_block
+              + fallback_tarray
               + "\n"
-              + orig_content
+              + orig_basic
           )
-
-          with open(target_header, "w", encoding="utf-8") as f:
-              f.write(final_content)
-          print("SDK/LUCFER-XO_Basic.hpp hazirlandi:", target_header)
+          with open(basic_header, "w", encoding="utf-8") as f:
+              f.write(patched_basic)
+          print("LUCFER-XO_Basic.hpp guncellendi.")
           PYEOF
 
       - name: Compile source files and link single .dylib
