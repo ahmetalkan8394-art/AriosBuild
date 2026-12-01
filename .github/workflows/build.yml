@@ -14,29 +14,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate Objective-C++ source file
-        id: locate
+      - name: Collect C / C++ / Objective-C++ source files
+        id: sources
         shell: bash
         run: |
-          MM_PATH=""
-          for candidate in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
-            if [ -f "$candidate" ]; then
-              MM_PATH="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$MM_PATH" ]; then
-            MM_PATH=$(find . -maxdepth 3 \( -name "AriosMenuKey.mm" -o -name "AriosKeyMenu.mm" \) | head -n 1)
+          if [ -d "src" ]; then
+            find src -type f \( -name "*.mm" -o -name "*.cpp" -o -name "*.c" \) | sort > sources.txt
+          else
+            find . -maxdepth 3 -type f \( -name "*.mm" -o -name "*.cpp" -o -name "*.c" \) | sort > sources.txt
           fi
 
-          if [ -z "$MM_PATH" ]; then
-            echo "ERROR: AriosMenuKey.mm or AriosKeyMenu.mm not found in repository."
+          if [ ! -s sources.txt ]; then
+            echo "ERROR: No .mm, .cpp, or .c source files found."
             exit 1
           fi
 
-          echo "Found source file: $MM_PATH"
-          echo "mm_path=$MM_PATH" >> "$GITHUB_OUTPUT"
+          echo "Source files to compile:"
+          cat sources.txt
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
@@ -44,6 +38,11 @@ jobs:
           mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "Using iOS SDK: $SDK_PATH"
+
+          SRC_LIST=()
+          while IFS= read -r file; do
+            [ -n "$file" ] && SRC_LIST+=("$file")
+          done < sources.txt
 
           clang++ \
             -arch arm64 \
@@ -58,7 +57,7 @@ jobs:
             -framework QuartzCore \
             -framework CFNetwork \
             -lobjc \
-            "${{ steps.locate.outputs.mm_path }}" \
+            "${SRC_LIST[@]}" \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
