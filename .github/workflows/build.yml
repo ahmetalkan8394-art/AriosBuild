@@ -54,7 +54,6 @@ jobs:
           sdk_dir = os.path.join(src_root, "SDK")
           os.makedirs(sdk_dir, exist_ok=True)
 
-          # Arsivdeki tum baslik dosyalarini isim -> tam yol olarak indeksle
           header_index = {}
           for root, _, files in os.walk(src_root):
               for name in sorted(files):
@@ -62,7 +61,6 @@ jobs:
                   if low.endswith((".h", ".hpp", ".hxx")):
                       header_index.setdefault(low, []).append(os.path.join(root, name))
 
-          # Kaynak ve baslik dosyalardaki #include "SDK/..." ve #include "LUCFER..." referanslarini tara
           inc_pattern = re.compile(r'#\s*include\s*"([^"]+)"')
           referenced = set()
           for root, _, files in os.walk(src_root):
@@ -94,7 +92,6 @@ jobs:
                           f.write("#pragma once\n")
                       print(f"Eksik baslik icin stub olusturuldu: {dest_path}")
 
-          # LUCFER-XO_Basic.hpp icerisine TArray uyumlulugu ekle
           basic_header = os.path.join(sdk_dir, "LUCFER-XO_Basic.hpp")
           orig_basic = ""
           if os.path.isfile(basic_header):
@@ -228,9 +225,11 @@ jobs:
             -miphoneos-version-min=14.0 \
             -dynamiclib \
             -Wl,-dead_strip \
+            -Wl,-undefined,dynamic_lookup \
             -framework Foundation \
             -framework UIKit \
             -framework Metal \
+            -framework MetalKit \
             -framework QuartzCore \
             -framework CoreGraphics \
             -o out_dylib/AR_IOS_VIP_4.7.dylib < "$OBJ_LIST"
