@@ -14,37 +14,37 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare sources and inject only missing symbols safely
-        id: prep
+      - name: Verify src/AriosMenuKey.mm exists
+        id: locate
         shell: bash
         run: |
-          mkdir -p build_work build_out
-          TARGET_MM=""
-          for c in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
-            if [ -f "$c" ]; then TARGET_MM="$c"; break; fi
-          done
-          if [ -z "$TARGET_MM" ]; then
-            TARGET_MM=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
-          fi
-          if [ -z "$TARGET_MM" ]; then
-            echo "ERROR: No .mm file found."
+          if [ ! -f "src/AriosMenuKey.mm" ]; then
+            echo "ERROR: src/AriosMenuKey.mm not found in repository."
             exit 1
           fi
-          cp "$TARGET_MM" build_work/PrimarySource.mm
-
-          if ! grep -q "ARPlayGlassConvergeTitle" build_work/PrimarySource.mm; then
-            printf '\nvoid ARPlayGlassConvergeTitle(UIView *hostView, double scale) { if (!hostView) return; UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, hostView.bounds.size.height * 0.5 - 40.0, MAX(120.0, hostView.bounds.size.width - 24.0), 80.0)]; lbl.text = @"AR IOS"; lbl.textAlignment = NSTextAlignmentCenter; lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0]; lbl.font = [UIFont monospacedSystemFontOfSize:(CGFloat)(44.0 * (scale > 0 ? scale : 1.0)) weight:UIFontWeightBlack]; lbl.tag = 987654; [hostView addSubview:lbl]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [[hostView viewWithTag:987654] removeFromSuperview]; }); }\n' >> build_work/PrimarySource.mm
-          fi
-
-          if ! grep -q "showAuthModal" build_work/PrimarySource.mm || ! grep -q "showActiveOverlays" build_work/PrimarySource.mm; then
-            printf '\n@interface AriosMenuKeyManager (ARMissingHooks)\n- (void)showAuthModal;\n- (void)showActiveOverlays;\n@end\n@implementation AriosMenuKeyManager (ARMissingHooks)\n- (void)showAuthModal {}\n- (void)showActiveOverlays {}\n@end\n' >> build_work/PrimarySource.mm
-          fi
+          echo "Found source file: src/AriosMenuKey.mm"
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
+          mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang++ -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -Wno-deprecated-declarations -framework Foundation -framework UIKit -framework Security -framework QuartzCore -framework CFNetwork -lobjc build_work/PrimarySource.mm -o build_out/AriosMenuKey.dylib
+          clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -Wno-deprecated-declarations \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
+            -framework QuartzCore \
+            -framework CFNetwork \
+            -lobjc \
+            src/AriosMenuKey.mm \
+            -o build_out/AriosMenuKey.dylib
+
           ls -lh build_out/AriosMenuKey.dylib
           file build_out/AriosMenuKey.dylib
 
