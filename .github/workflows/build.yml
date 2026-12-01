@@ -14,7 +14,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract zip and gather all files
+      - name: Extract zip and collect every file
         shell: bash
         run: |
           set -e
@@ -38,22 +38,19 @@ jobs:
             exit 1
           fi
 
-          echo "Extracting: $ZIP_PATH"
           unzip -q -o "$ZIP_PATH" -d build_work/extracted
 
           PKG_DIR=$(find build_work/extracted -maxdepth 4 -type d -name "AR_IOS_VIP_4.7_iOS" | head -n 1)
           if [ -z "$PKG_DIR" ]; then
             PKG_DIR="build_work/extracted"
           fi
-          echo "Target folder: $PKG_DIR"
 
           find "$PKG_DIR" -type f \( -name "*.h" -o -name "*.hpp" -o -name "*.inc" -o -name "*.inl" \) -exec cp -f {} build_work/inc/ \; 2>/dev/null || true
 
-          find "$PKG_DIR" -type f \( -name "*.cpp" -o -name "*.mm" -o -name "*.c" -o -name "*.m" \) | sort > build_work/sources.txt
-          TOTAL=$(wc -l < build_work/sources.txt | tr -d ' ')
-          echo "Total source files to compile one by one: $TOTAL"
+          find "$PKG_DIR" -type f \( -name "*.cpp" -o -name "*.mm" -o -name "*.c" -o -name "*.m" \) | sort > build_work/all_sources.txt
+          echo "Found source files: $(wc -l < build_work/all_sources.txt)"
 
-          if [ "$TOTAL" -eq 0 ]; then
+          if [ ! -s build_work/all_sources.txt ]; then
             echo "ERROR: No source files found."
             exit 1
           fi
@@ -112,7 +109,7 @@ jobs:
           }
           EOF
 
-      - name: Compile every source file and link single AriosMenuKey.dylib (iOS arm64)
+      - name: Compile every file without skipping and link single AriosMenuKey.dylib
         shell: bash
         run: |
           set -e
@@ -127,40 +124,21 @@ jobs:
             -Wno-everything
           )
 
-          COMPILED_COUNT=0
-          SKIPPED_COUNT=0
           idx=0
-
           while IFS= read -r src; do
             [ -z "$src" ] && continue
             idx=$((idx + 1))
             base=$(basename "$src")
-            obj="build_work/objs/item_${idx}.o"
-
-            case "$base" in
-              AR_IOS_VIP_*.cpp|AR_IOS_VIP_*.mm|AriosMenuKey.mm)
-                echo "[CORE #$idx] $base"
-                clang++ "${FLAGS[@]}" -c "$src" -o "$obj"
-                COMPILED_COUNT=$((COMPILED_COUNT + 1))
-                ;;
-              *)
-                if clang++ "${FLAGS[@]}" -c "$src" -o "$obj" 2>/dev/null; then
-                  COMPILED_COUNT=$((COMPILED_COUNT + 1))
-                else
-                  rm -f "$obj"
-                  SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
-                fi
-                ;;
-            esac
-          done < build_work/sources.txt
-
-          echo "Compiled objects: $COMPILED_COUNT | Skipped incompatible SDK files: $SKIPPED_COUNT"
+            obj="build_work/objs/src_${idx}.o"
+            echo "[$idx] Compiling $base"
+            clang++ "${FLAGS[@]}" -c "$src" -o "$obj"
+          done < build_work/all_sources.txt
 
           clang++ "${FLAGS[@]}" -c build_work/fallback_impl.mm -o build_work/objs/fallback.o
 
-          OBJ_LIST=()
+          OBJ_FILES=()
           for o in build_work/objs/*.o; do
-            [ -f "$o" ] && OBJ_LIST+=("$o")
+            [ -f "$o" ] && OBJ_FILES+=("$o")
           done
 
           clang++ \
@@ -178,7 +156,7 @@ jobs:
             -framework Metal \
             -framework MetalKit \
             -lobjc \
-            "${OBJ_LIST[@]}" \
+            "${OBJ_FILES[@]}" \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
