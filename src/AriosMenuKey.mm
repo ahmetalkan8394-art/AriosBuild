@@ -1,4 +1,4 @@
-// AriosKeyMenu.mm
+// AriosMenuKey.mm
 
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
@@ -209,7 +209,6 @@ static void ARClearAllKeychainItems(void) {
     }
 }
 
-// Oyun icindeki tum verileri komple sifirla (UserDefaults + Keychain + Documents/Library/Caches/Preferences/tmp + Cache/Cookie)
 static void ARWipeAllGameDataCompletely(void) {
     NSString *vaultWelcome = ARReadVault(@"welcomed_once");
     BOOL welcomedFlag = [[NSUserDefaults standardUserDefaults] boolForKey:@"arios_welcomed_once"] ||
@@ -412,7 +411,6 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
     }
 }
 
-// Tam ortada cam kirilma + toplanma + birlesme efektiyle kocaman neon AR IOS yazisi (sadece yazi)
 static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
 
@@ -835,6 +833,8 @@ static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *prote
 @property (nonatomic, assign) BOOL entryIntroPlayed;
 @property (nonatomic, assign) NSInteger tickCounter;
 @property (nonatomic, assign) NSInteger guestExitSecondsLeft;
+- (void)showAuthModal;
+- (void)showActiveOverlays;
 @end
 
 @implementation AriosMenuKeyManager
@@ -887,7 +887,6 @@ static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *prote
     return _overlayWin;
 }
 
-// Ikon her zaman en ust katmanda kalsin ve menunun altinda kalmasin
 - (ARPassthroughWindow *)iconTopWindow {
     if (_iconTopWin) {
         _iconTopWin.windowLevel = UIWindowLevelAlert + 1200;
