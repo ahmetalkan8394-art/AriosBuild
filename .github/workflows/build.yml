@@ -14,35 +14,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Collect C / C++ / Objective-C++ source files
-        id: sources
+      - name: Locate primary AriosMenuKey source
+        id: locate
         shell: bash
         run: |
-          if [ -d "src" ]; then
-            find src -type f \( -name "*.mm" -o -name "*.cpp" -o -name "*.c" \) | sort > sources.txt
-          else
-            find . -maxdepth 3 -type f \( -name "*.mm" -o -name "*.cpp" -o -name "*.c" \) | sort > sources.txt
+          MM_PATH=""
+          for p in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
+            if [ -f "$p" ]; then
+              MM_PATH="$p"
+              break
+            fi
+          done
+
+          if [ -z "$MM_PATH" ]; then
+            MM_PATH=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
           fi
 
-          if [ ! -s sources.txt ]; then
-            echo "ERROR: No .mm, .cpp, or .c source files found."
+          if [ -z "$MM_PATH" ]; then
+            echo "ERROR: No .mm source file found."
             exit 1
           fi
 
-          echo "Source files to compile:"
-          cat sources.txt
+          echo "Compiling: $MM_PATH"
+          echo "mm_path=$MM_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
           mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "Using iOS SDK: $SDK_PATH"
-
-          SRC_LIST=()
-          while IFS= read -r file; do
-            [ -n "$file" ] && SRC_LIST+=("$file")
-          done < sources.txt
+          echo "SDK: $SDK_PATH"
 
           clang++ \
             -arch arm64 \
@@ -57,7 +58,7 @@ jobs:
             -framework QuartzCore \
             -framework CFNetwork \
             -lobjc \
-            "${SRC_LIST[@]}" \
+            "${{ steps.locate.outputs.mm_path }}" \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
