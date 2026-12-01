@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP, resolve SDK header path, and count all files
+      - name: Extract ZIP, prepare SDK headers, and count all files
         shell: bash
         run: |
           set -euo pipefail
@@ -24,27 +24,13 @@ jobs:
 
           unzip -q "src/AR_IOS_VIP_4.7_iOS_Fixed.zip" -d build_work/src
 
-          TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+          TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -d | tr -d ' ')
           if [ "$TOP_COUNT" -eq 1 ]; then
             SRC_ROOT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d)
           else
             SRC_ROOT="build_work/src"
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
-
-          # SDK/LUCFER-XO_Basic.hpp yolunu otomatik cozumle
-          TARGET_HEADER="$SRC_ROOT/SDK/LUCFER-XO_Basic.hpp"
-          if [ ! -f "$TARGET_HEADER" ]; then
-            FOUND_HEADER=$(find "$SRC_ROOT" -type f \( -iname "*LUCFER*Basic*" -o -iname "*LUCFER*" \) | head -n 1 || true)
-            mkdir -p "$(dirname "$TARGET_HEADER")"
-            if [ -n "$FOUND_HEADER" ]; then
-              cp "$FOUND_HEADER" "$TARGET_HEADER"
-              echo "Bulunan baslik kopyalandi: $FOUND_HEADER -> $TARGET_HEADER"
-            else
-              echo "#pragma once" > "$TARGET_HEADER"
-              echo "Uyari: LUCFER-XO_Basic.hpp arsivde bulunamadi, bos baslik olusturuldu: $TARGET_HEADER"
-            fi
-          fi
 
           # ZIP icindeki TUM dosyalar (uzanti fark etmeksizin)
           find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
@@ -60,6 +46,54 @@ jobs:
           SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
           echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
 
+          # LUCFER-XO_Basic.hpp ve TArray uyumlulugunu hazirla
+          TARGET_HEADER="$SRC_ROOT/SDK/LUCFER-XO_Basic.hpp"
+          mkdir -p "$(dirname "$TARGET_HEADER")"
+          if [ ! -f "$TARGET_HEADER" ]; then
+            FOUND_HEADER=$(find "$SRC_ROOT" -type f \( -iname "*LUCFER*Basic*" -o -iname "*LUCFER*" \) ! -path "$TARGET_HEADER" | head -n 1 || true)
+            if [ -n "$FOUND_HEADER" ]; then
+              cp "$FOUND_HEADER" "$TARGET_HEADER"
+            else
+              echo "#pragma once" > "$TARGET_HEADER"
+            fi
+          fi
+
+          # Zip icinde template ... class TArray tanimi var mi kontrol et
+          TARRAY_HDR=$(grep -rn "template\s*<.*class\s*TArray" "$SRC_ROOT" --include="*.h" --include="*.hpp" 2>/dev/null | head -n 1 | cut -d: -f1 || true)
+          TMP_HDR="build_work/basic_patched.hpp"
+          {
+            echo "#pragma once"
+            echo "#include <cstddef>"
+            echo "#include <cstdint>"
+            echo "#include <vector>"
+            if [ -n "$TARRAY_HDR" ]; then
+              echo "#include \"$TARRAY_HDR\""
+            fi
+            cat <<'EOF'
+#ifndef TARRAY_FALLBACK_DEFINED
+#define TARRAY_FALLBACK_DEFINED
+template <typename InElementType, typename InAllocator = void>
+class TArray {
+public:
+  using ElementType = InElementType;
+  TArray() = default;
+  int Num() const { return static_cast<int>(data_.size()); }
+  bool IsValidIndex(int idx) const { return idx >= 0 && idx < Num(); }
+  InElementType& operator[](int idx) { return data_[idx]; }
+  const InElementType& operator[](int idx) const { return data_[idx]; }
+  void Add(const InElementType& item) { data_.push_back(item); }
+  void Empty() { data_.clear(); }
+  InElementType* GetData() { return data_.empty() ? nullptr : data_.data(); }
+  const InElementType* GetData() const { return data_.empty() ? nullptr : data_.data(); }
+private:
+  std::vector<InElementType> data_;
+};
+#endif
+EOF
+            cat "$TARGET_HEADER"
+          } > "$TMP_HDR"
+          mv "$TMP_HDR" "$TARGET_HEADER"
+
       - name: Compile source files and link single .dylib
         shell: bash
         run: |
@@ -74,6 +108,7 @@ jobs:
             -fPIC
             -fvisibility=hidden
             -fobjc-arc
+            -ferror-limit=0
             -w
             -I"$SRC_ROOT"
           )
