@@ -14,7 +14,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare source and weak symbol fallback
+      - name: Prepare source and standalone fallback symbols
         shell: bash
         run: |
           mkdir -p build_work build_out
@@ -50,7 +50,8 @@ jobs:
           __attribute__((weak))
           void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, bool flicker) {
               if (!layer) return;
-              layer.shadowColor = glowColor.CGColor;
+              UIColor *col = glowColor ?: [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:0.9];
+              layer.shadowColor = col.CGColor;
               layer.shadowOffset = CGSizeZero;
               layer.shadowRadius = 10.0;
               layer.shadowOpacity = flicker ? 0.65 : 0.85;
@@ -59,8 +60,10 @@ jobs:
           __attribute__((weak))
           void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
               if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
-              CGFloat sc = (CGFloat)(scale > 0 ? scale : 1.0);
-              UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, hostView.bounds.size.height * 0.5 - 45.0 * sc, MAX(120.0, hostView.bounds.size.width - 24.0), 90.0 * sc)];
+              CGFloat sc = (CGFloat)(scale > 0.0 ? scale : 1.0);
+              CGFloat w = hostView.bounds.size.width;
+              CGFloat h = hostView.bounds.size.height;
+              UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12.0, h * 0.5 - 45.0 * sc, MAX(120.0, w - 24.0), 90.0 * sc)];
               lbl.text = @"AR IOS";
               lbl.textAlignment = NSTextAlignmentCenter;
               lbl.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0];
@@ -72,7 +75,7 @@ jobs:
               });
           }
 
-          @implementation AriosMenuKeyManager (ARWeakFallback)
+          @implementation AriosMenuKeyManager (ARFallback)
           - (void)showAuthModal {
           }
           - (void)showActiveOverlays {
