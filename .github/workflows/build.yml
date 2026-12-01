@@ -14,42 +14,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Collect source and build stub file
-        shell: bash
+      - name: Check source file
         run: |
-          mkdir -p build_work build_out
-          SRC=""
-          for candidate in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
-            if [ -f "$candidate" ]; then
-              SRC="$candidate"
-              break
-            fi
-          done
-          if [ -z "$SRC" ]; then
-            SRC=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
-          fi
-          if [ -z "$SRC" ]; then
-            echo "ERROR: No .mm file found"
+          if [ ! -f "src/AriosMenuKey.mm" ]; then
+            echo "ERROR: src/AriosMenuKey.mm bulunamadı."
             exit 1
           fi
-          cp "$SRC" build_work/PrimarySource.mm
-          echo '#import <UIKit/UIKit.h>' > build_work/stubs.mm
-          echo '@interface AriosMenuKeyManager : NSObject' >> build_work/stubs.mm
-          echo '- (void)showAuthModal;' >> build_work/stubs.mm
-          echo '- (void)showActiveOverlays;' >> build_work/stubs.mm
-          echo '@end' >> build_work/stubs.mm
-          echo '__attribute__((weak)) void ARPlayGlassConvergeTitle(UIView *hostView, double scale) { (void)hostView; (void)scale; }' >> build_work/stubs.mm
-          echo '@implementation AriosMenuKeyManager (ARStubs)' >> build_work/stubs.mm
-          echo '- (void)showAuthModal {}' >> build_work/stubs.mm
-          echo '- (void)showActiveOverlays {}' >> build_work/stubs.mm
-          echo '@end' >> build_work/stubs.mm
-          ls -la build_work
+          ls -lh src/AriosMenuKey.mm
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
-        shell: bash
         run: |
+          mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang++ -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=14.0 -dynamiclib -fobjc-arc -Wno-deprecated-declarations -Wno-objc-protocol-method-implementation -framework Foundation -framework UIKit -framework Security -framework QuartzCore -framework CFNetwork -lobjc build_work/PrimarySource.mm build_work/stubs.mm -o build_out/AriosMenuKey.dylib
+          clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -Wno-deprecated-declarations \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
+            -framework QuartzCore \
+            -framework CFNetwork \
+            -lobjc \
+            src/AriosMenuKey.mm \
+            -o build_out/AriosMenuKey.dylib
           ls -lh build_out/AriosMenuKey.dylib
           file build_out/AriosMenuKey.dylib
 
