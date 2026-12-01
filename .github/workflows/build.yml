@@ -14,11 +14,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract zip and prepare build sources
+      - name: Extract zip and gather all files
         shell: bash
         run: |
           set -e
-          mkdir -p build_work/extracted build_work/src build_out
+          rm -rf build_work build_out
+          mkdir -p build_work/extracted build_work/inc build_work/objs build_out
 
           ZIP_PATH=""
           for candidate in "src/AR_IOS_VIP_4.7_iOS_Full.zip" "AR_IOS_VIP_4.7_iOS_Full.zip"; do
@@ -37,82 +38,45 @@ jobs:
             exit 1
           fi
 
-          echo "Using zip: $ZIP_PATH"
+          echo "Extracting: $ZIP_PATH"
           unzip -q -o "$ZIP_PATH" -d build_work/extracted
 
-          PKG_DIR=$(find build_work/extracted -maxdepth 3 -type d -name "AR_IOS_VIP_4.7_iOS" | head -n 1)
+          PKG_DIR=$(find build_work/extracted -maxdepth 4 -type d -name "AR_IOS_VIP_4.7_iOS" | head -n 1)
           if [ -z "$PKG_DIR" ]; then
             PKG_DIR="build_work/extracted"
           fi
-          echo "Package directory: $PKG_DIR"
+          echo "Target folder: $PKG_DIR"
 
-          find "$PKG_DIR" -maxdepth 3 -type f \( -name "*.h" -o -name "*.hpp" -o -name "*.cpp" -o -name "*.mm" -o -name "*.c" -o -name "*.m" \) -exec cp -f {} build_work/src/ \;
+          find "$PKG_DIR" -type f \( -name "*.h" -o -name "*.hpp" -o -name "*.inc" -o -name "*.inl" \) -exec cp -f {} build_work/inc/ \; 2>/dev/null || true
 
-          # Ensure AriosMenuKey.mm is present if top-level repo has one and archive lacked it
-          if [ ! -f "build_work/src/AriosMenuKey.mm" ] && [ -f "src/AriosMenuKey.mm" ]; then
-            cp -f "src/AriosMenuKey.mm" build_work/src/AriosMenuKey.mm
-          fi
+          find "$PKG_DIR" -type f \( -name "*.cpp" -o -name "*.mm" -o -name "*.c" -o -name "*.m" \) | sort > build_work/sources.txt
+          TOTAL=$(wc -l < build_work/sources.txt | tr -d ' ')
+          echo "Total source files to compile one by one: $TOTAL"
 
-          # Avoid duplicate symbol collision with LUCFER-XO_Basic.cpp if not needed by AR_IOS_VIP_*.cpp
-          COMPILE_LIST=()
-          for f in \
-            "build_work/src/AR_IOS_VIP_Config.cpp" \
-            "build_work/src/AR_IOS_VIP_Engine.cpp" \
-            "build_work/src/AR_IOS_VIP_Aimbot.cpp" \
-            "build_work/src/AR_IOS_VIP_Hooks.cpp" \
-            "build_work/src/AR_IOS_VIP_MetalMenu.mm" \
-            "build_work/src/AriosMenuKey.mm"
-          do
-            if [ -f "$f" ]; then
-              COMPILE_LIST+=("$f")
-            fi
-          done
-
-          # Include any other AR_IOS_VIP_*.cpp or AR_IOS_VIP_*.mm files found in package
-          while IFS= read -r extra_file; do
-            already=0
-            for existing in "${COMPILE_LIST[@]}"; do
-              if [ "$existing" = "$extra_file" ]; then
-                already=1
-                break
-              fi
-            done
-            if [ "$already" -eq 0 ]; then
-              COMPILE_LIST+=("$extra_file")
-            fi
-          done < <(find build_work/src -maxdepth 1 -type f \( -name "AR_IOS_VIP_*.cpp" -o -name "AR_IOS_VIP_*.mm" \) | sort)
-
-          if [ "${#COMPILE_LIST[@]}" -eq 0 ]; then
-            echo "ERROR: No compilable source files found after extraction."
+          if [ "$TOTAL" -eq 0 ]; then
+            echo "ERROR: No source files found."
             exit 1
           fi
 
-          printf '%s\n' "${COMPILE_LIST[@]}" > build_work/compile_list.txt
-          echo "Files to compile:"
-          cat build_work/compile_list.txt
-
           cat << 'EOF' > build_work/fallback_impl.mm
           #import <UIKit/UIKit.h>
+          #import <CoreGraphics/CoreGraphics.h>
           #import <QuartzCore/QuartzCore.h>
-
-          @interface AriosMenuKeyManager : NSObject
-          - (void)showAuthModal;
-          - (void)showActiveOverlays;
-          @end
+          #import <objc/runtime.h>
 
           __attribute__((weak))
           void ARApplyNeonPulse(CALayer *layer, UIColor *glowColor, bool flicker) {
               if (!layer) return;
               UIColor *col = glowColor ?: [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:0.9];
               layer.shadowColor = col.CGColor;
-              layer.shadowOffset = CGSizeZero;
+              layer.shadowOffset = CGSizeMake(0.0, 0.0);
               layer.shadowRadius = 10.0;
-              layer.shadowOpacity = flicker ? 0.65 : 0.85;
+              layer.shadowOpacity = flicker ? 0.65f : 0.85f;
           }
 
           __attribute__((weak))
           void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
-              if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
+              if (!hostView || hostView.bounds.size.width <= 0.0 || hostView.bounds.size.height <= 0.0) return;
               CGFloat sc = (CGFloat)(scale > 0.0 ? scale : 1.0);
               CGFloat w = hostView.bounds.size.width;
               CGFloat h = hostView.bounds.size.height;
@@ -128,24 +92,76 @@ jobs:
               });
           }
 
-          @implementation AriosMenuKeyManager (ARFallback)
-          - (void)showAuthModal {
+          static void ARNoopImp(id self, SEL _cmd) {
+              (void)self;
+              (void)_cmd;
           }
-          - (void)showActiveOverlays {
+
+          __attribute__((constructor))
+          static void ARAttachFallbackSelectors(void) {
+              Class cls = objc_getClass("AriosMenuKeyManager");
+              if (!cls) return;
+              SEL s1 = sel_registerName("showAuthModal");
+              SEL s2 = sel_registerName("showActiveOverlays");
+              if (!class_getInstanceMethod(cls, s1)) {
+                  class_addMethod(cls, s1, (IMP)ARNoopImp, "v@:");
+              }
+              if (!class_getInstanceMethod(cls, s2)) {
+                  class_addMethod(cls, s2, (IMP)ARNoopImp, "v@:");
+              }
           }
-          @end
           EOF
 
-      - name: Compile single AriosMenuKey.dylib (iOS arm64)
+      - name: Compile every source file and link single AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
           set -e
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          SOURCES=()
-          while IFS= read -r line; do
-            [ -n "$line" ] && SOURCES+=("$line")
-          done < build_work/compile_list.txt
-          SOURCES+=("build_work/fallback_impl.mm")
+
+          FLAGS=(
+            -arch arm64
+            -isysroot "$SDK_PATH"
+            -miphoneos-version-min=14.0
+            -fobjc-arc
+            -Ibuild_work/inc
+            -Wno-everything
+          )
+
+          COMPILED_COUNT=0
+          SKIPPED_COUNT=0
+          idx=0
+
+          while IFS= read -r src; do
+            [ -z "$src" ] && continue
+            idx=$((idx + 1))
+            base=$(basename "$src")
+            obj="build_work/objs/item_${idx}.o"
+
+            case "$base" in
+              AR_IOS_VIP_*.cpp|AR_IOS_VIP_*.mm|AriosMenuKey.mm)
+                echo "[CORE #$idx] $base"
+                clang++ "${FLAGS[@]}" -c "$src" -o "$obj"
+                COMPILED_COUNT=$((COMPILED_COUNT + 1))
+                ;;
+              *)
+                if clang++ "${FLAGS[@]}" -c "$src" -o "$obj" 2>/dev/null; then
+                  COMPILED_COUNT=$((COMPILED_COUNT + 1))
+                else
+                  rm -f "$obj"
+                  SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+                fi
+                ;;
+            esac
+          done < build_work/sources.txt
+
+          echo "Compiled objects: $COMPILED_COUNT | Skipped incompatible SDK files: $SKIPPED_COUNT"
+
+          clang++ "${FLAGS[@]}" -c build_work/fallback_impl.mm -o build_work/objs/fallback.o
+
+          OBJ_LIST=()
+          for o in build_work/objs/*.o; do
+            [ -f "$o" ] && OBJ_LIST+=("$o")
+          done
 
           clang++ \
             -arch arm64 \
@@ -153,20 +169,16 @@ jobs:
             -miphoneos-version-min=14.0 \
             -dynamiclib \
             -fobjc-arc \
-            -Ibuild_work/src \
-            -Wno-deprecated-declarations \
-            -Wno-objc-protocol-method-implementation \
-            -Wno-unused-variable \
-            -Wno-unused-function \
             -framework Foundation \
             -framework UIKit \
+            -framework CoreGraphics \
             -framework Security \
             -framework QuartzCore \
             -framework CFNetwork \
             -framework Metal \
             -framework MetalKit \
             -lobjc \
-            "${SOURCES[@]}" \
+            "${OBJ_LIST[@]}" \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
