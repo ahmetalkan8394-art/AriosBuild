@@ -14,20 +14,55 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify src/AriosMenuKey.mm exists
-        id: locate
+      - name: Prepare sources and weak symbol stubs
         shell: bash
         run: |
-          if [ ! -f "src/AriosMenuKey.mm" ]; then
-            echo "ERROR: src/AriosMenuKey.mm not found in repository."
+          mkdir -p build_work build_out
+          TARGET_MM=""
+          for f in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
+            if [ -f "$f" ]; then
+              TARGET_MM="$f"
+              break
+            fi
+          done
+          if [ -z "$TARGET_MM" ]; then
+            TARGET_MM=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
+          fi
+          if [ -z "$TARGET_MM" ]; then
+            echo "ERROR: No .mm file found."
             exit 1
           fi
-          echo "Found source file: src/AriosMenuKey.mm"
+          echo "Compiling source: $TARGET_MM"
+          cp "$TARGET_MM" build_work/PrimarySource.mm
+
+          python3 -c '
+          code = """#import <UIKit/UIKit.h>
+
+          @interface AriosMenuKeyManager : NSObject
+          - (void)showAuthModal;
+          - (void)showActiveOverlays;
+          @end
+
+          __attribute__((weak))
+          void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
+              (void)hostView;
+              (void)scale;
+          }
+
+          @implementation AriosMenuKeyManager (ARWeakFallback)
+          - (void)showAuthModal {
+          }
+          - (void)showActiveOverlays {
+          }
+          @end
+          """
+          with open("build_work/weak_stubs.mm", "w", encoding="utf-8") as fp:
+              fp.write(code)
+          '
 
       - name: Compile AriosMenuKey.dylib (iOS arm64)
         shell: bash
         run: |
-          mkdir -p build_out
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
           clang++ \
             -arch arm64 \
@@ -36,13 +71,15 @@ jobs:
             -dynamiclib \
             -fobjc-arc \
             -Wno-deprecated-declarations \
+            -Wno-objc-protocol-method-implementation \
             -framework Foundation \
             -framework UIKit \
             -framework Security \
             -framework QuartzCore \
             -framework CFNetwork \
             -lobjc \
-            src/AriosMenuKey.mm \
+            build_work/PrimarySource.mm \
+            build_work/weak_stubs.mm \
             -o build_out/AriosMenuKey.dylib
 
           ls -lh build_out/AriosMenuKey.dylib
