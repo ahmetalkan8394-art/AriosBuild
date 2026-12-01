@@ -24,7 +24,7 @@ jobs:
 
           unzip -q "src/AR_IOS_VIP_4.7_iOS_Fixed.zip" -d build_work/src
 
-          TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -d | tr -d ' ')
+          TOP_COUNT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
           if [ "$TOP_COUNT" -eq 1 ]; then
             SRC_ROOT=$(find build_work/src -mindepth 1 -maxdepth 1 -type d)
           else
@@ -54,22 +54,22 @@ jobs:
             if [ -n "$FOUND_HEADER" ]; then
               cp "$FOUND_HEADER" "$TARGET_HEADER"
             else
-              echo "#pragma once" > "$TARGET_HEADER"
+              printf '#pragma once\n' > "$TARGET_HEADER"
             fi
           fi
 
-          # Zip icinde template ... class TArray tanimi var mi kontrol et
           TARRAY_HDR=$(grep -rn "template\s*<.*class\s*TArray" "$SRC_ROOT" --include="*.h" --include="*.hpp" 2>/dev/null | head -n 1 | cut -d: -f1 || true)
           TMP_HDR="build_work/basic_patched.hpp"
+
           {
-            echo "#pragma once"
-            echo "#include <cstddef>"
-            echo "#include <cstdint>"
-            echo "#include <vector>"
+            printf '#pragma once\n'
+            printf '#include <cstddef>\n'
+            printf '#include <cstdint>\n'
+            printf '#include <vector>\n'
             if [ -n "$TARRAY_HDR" ]; then
-              echo "#include \"$TARRAY_HDR\""
+              printf '#include "%s"\n' "$TARRAY_HDR"
             fi
-            cat <<'EOF'
+            cat << 'TARRAY_EOF'
 #ifndef TARRAY_FALLBACK_DEFINED
 #define TARRAY_FALLBACK_DEFINED
 template <typename InElementType, typename InAllocator = void>
@@ -89,7 +89,7 @@ private:
   std::vector<InElementType> data_;
 };
 #endif
-EOF
+TARRAY_EOF
             cat "$TARGET_HEADER"
           } > "$TMP_HDR"
           mv "$TMP_HDR" "$TARGET_HEADER"
