@@ -166,7 +166,7 @@ jobs:
             -isysroot "$SDK_PATH"
             -miphoneos-version-min=14.0
             -fPIC
-            -fvisibility=hidden
+            -fvisibility=default
             -fobjc-arc
             -ferror-limit=0
             -w
@@ -224,7 +224,7 @@ jobs:
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=14.0 \
             -dynamiclib \
-            -Wl,-dead_strip \
+            -Wl,-all_load \
             -Wl,-undefined,dynamic_lookup \
             -framework Foundation \
             -framework UIKit \
