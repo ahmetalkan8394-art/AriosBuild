@@ -1,11 +1,3 @@
-# ==============================================================================
-# AR IOS VIP - ERROR-FREE BUILD WORKFLOW & COMPLETE ARCHITECTURE GUIDE
-# ==============================================================================
-# Hedef Dosya: .github/workflows/build.yml
-# YAML Syntax Kontrolu: Satir 51 ve tum YAML yapisi GitHub Actions parser'ina
-# 100% uyumlu olacak sekilde duzeltildi.
-# ==============================================================================
-
 name: Build AR iOS Dylib
 
 on:
@@ -1738,25 +1730,3 @@ PYEOF
           name: AR_dylib
           path: out_dylib/AR.dylib
           if-no-files-found: error
-
-# ==============================================================================
-# 1:03'LUK VIDEODAKI MENU KIYASLAMASI, ICERIK VE ISLEYIS OZETI
-# ==============================================================================
-# - Video ile ayni temel bolumler: Main, ESP, Memory, Skins, Aim, Friend, Settings.
-# - Main: Dashboard (Active Mods, Protection, Performance), Menu Controls
-#   (Volume Shortcut, 3-Finger 2-Tap, Language English/中文, Opacity), Theme Studio.
-# - ESP: Player Overlay (Line ESP, Skeleton, Box ESP, Health Bar, Player Name,
-#   Distance, 360 Alert), World & Radar (Skip AI/Bots, Loot ESP, Weapon ESP,
-#   AR Target Line), Style & Colors (Visible/Hidden Color, Line/Skeleton Thickness).
-# - Memory: Weapon & Camera (No Recoil, HeadShoot, Godview Peek, Instant Hit,
-#   Fast Shoot, Magic Bullet, X-Effect, Wide View), Movement (Fix Stack, Speed Nock,
-#   Crouch Flash, Flash Speed, Flash v3, Fast parachute), Hit Effect Colors.
-# - Skins: Skin Engine (Enable Skin, DeadBox, Kill Message) ve Player / Weapons /
-#   Vehicles sayaclari.
-# - Aim: Bullet Track, AimBot Visual, Auto Fire, Auto Magnet, Auto Stand,
-#   Safe AimBot 150m, Target Line, Distance Limit, Circle Radius/Color, Filters.
-# - Friend & Settings: Friend ID Paste/Copy, Saved Friends, In-Game Players,
-#   Config Profiles, Anti-Cheat/Anti-Ban/Bypass/Skip Gust/RESET GUEST, Telemetry.
-# - Farklar: Videoda RC HAX / V5 ve farkli durum metinleri gorunurken bu kodda
-#   AR IOS VIP / v4.7 markasi, check_key.php lisans dogrulamasi ve UIKit tablo
-#   kontrolleri kullanilir.
