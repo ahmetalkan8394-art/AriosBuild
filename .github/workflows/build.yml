@@ -1,4 +1,4 @@
-name: Build AR IOS VIP Full Dylib v20
+name: Build AR IOS VIP Full Dylib v21
 
 on:
   workflow_dispatch:
@@ -1167,7 +1167,7 @@ jobs:
               "    [closeX addTarget:self action:@selector(onTapClose) forControlEvents:UIControlEventTouchUpInside]; [card addSubview:closeX];",
               "    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0f, pad ? 22.0f : 14.0f, pw - 32.0f, pad ? 48.0f : 36.0f)];",
               '    titleLbl.text = @"AR IOS VIP"; titleLbl.textAlignment = NSTextAlignmentCenter; titleLbl.textColor = [UIColor whiteColor];',
-              "    titleLbl.font = [UIFont italicBoldSystemFontOfSize:(pad ? 38.0f : 26.0f)]; [card addSubview:titleLbl];",
+              "    titleLbl.font = [UIFont fontWithDescriptor:[[[UIFont boldSystemFontOfSize:(pad ? 38.0f : 26.0f)] fontDescriptor] fontDescriptorWithSymbolicTraits:(UIFontDescriptorTraitBold | UIFontDescriptorTraitItalic)] size:0.0f]; [card addSubview:titleLbl];",
               "    CGFloat rowY = pad ? 92.0f : 64.0f, rowH = pad ? 48.0f : 38.0f, btnW = pad ? 48.0f : 38.0f, gap = 8.0f;",
               "    CGFloat fieldW = pw - 32.0f - (btnW * 2.0f) - (gap * 2.0f);",
               "    self.keyField = [[UITextField alloc] initWithFrame:CGRectMake(16.0f, rowY, fieldW, rowH)];",
@@ -1360,7 +1360,7 @@ jobs:
               "    UIView *rail = [[UIView alloc] initWithFrame:CGRectMake(0, 0, railW, ph)];",
               "    rail.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.10 alpha:1.0f]; [self.panelBox addSubview:rail];",
               "    UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, railW - 24, 24)];",
-              '    brand.text = @"AR IOS VIP"; brand.textColor = [UIColor whiteColor]; brand.font = [UIFont italicBoldSystemFontOfSize:(pad ? 21.0f : 16.0f)]; [rail addSubview:brand];',
+              '    brand.text = @"AR IOS VIP"; brand.textColor = [UIColor whiteColor]; brand.font = [UIFont fontWithDescriptor:[[[UIFont boldSystemFontOfSize:(pad ? 21.0f : 16.0f)] fontDescriptor] fontDescriptorWithSymbolicTraits:(UIFontDescriptorTraitBold | UIFontDescriptorTraitItalic)] size:0.0f]; [rail addSubview:brand];',
               "    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, railW - 24, 16)];",
               '    sub.text = @"iOS Pro • v4.7"; sub.textColor = [UIColor colorWithWhite:0.65 alpha:1.0f]; sub.font = [UIFont systemFontOfSize:11.0f]; [rail addSubview:sub];',
               "    NSArray<NSString *> *names = [self tabNames]; NSArray<NSNumber *> *icons = [self tabIcons];",
