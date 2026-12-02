@@ -32,7 +32,7 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          python3 - "$SRC_ROOT" <<'PYEOF'
+          cat << 'PYEOF' > build_work/gen_patch.py
 import os, re, shutil, sys
 
 def nl(lines):
@@ -1641,6 +1641,7 @@ fallback_tarray = nl([
 with open(basic_header, "w", encoding="utf-8") as f:
     f.write("#pragma once\n" + fallback_tarray + "\n" + orig_basic)
 PYEOF
+python3 build_work/gen_patch.py "$SRC_ROOT"
 
           find "$SRC_ROOT" -type f \( \
             -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
