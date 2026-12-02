@@ -1,4 +1,4 @@
-name: Build AR IOS VIP Full Dylib
+name: Build AR IOS VIP Full Dylib v17
 
 on:
   workflow_dispatch:
@@ -41,6 +41,21 @@ jobs:
           src_root = sys.argv[1]
           sdk_dir = os.path.join(src_root, "SDK")
           os.makedirs(sdk_dir, exist_ok=True)
+
+          for root, _, files in os.walk(src_root):
+              for fname in files:
+                  if fname.lower().endswith((".mm", ".m", ".h", ".hpp", ".cpp")):
+                      fpath = os.path.join(root, fname)
+                      try:
+                          with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                              txt = f.read()
+                          if "__weak typeof(self)" in txt or "__weak typeof(" in txt:
+                              txt = re.sub(r"__weak\s+typeof\(([^)]+)\)", r"__weak __typeof__(\1)", txt)
+                              with open(fpath, "w", encoding="utf-8") as f:
+                                  f.write(txt)
+                      except OSError:
+                          pass
+
 
           for root, _, files in os.walk(src_root):
               for fname in files:
@@ -1195,7 +1210,8 @@ jobs:
               "}",
               "- (void)onTapLogin:(UIButton *)sender {",
               '    NSString *entered = self.keyField.text ?: @""; sender.enabled = NO; self.statusLabel.text = @"Dogrulaniyor...";',
-              "    __weak typeof(self) weakSelf = self;",
+              "    __weak __typeof__(self) weakSelf = self;",
+              "    (void)weakSelf;"
               "    id bridgeObj = [NSClassFromString(@\"ARVIPDynamicServerBridge\") performSelector:@selector(shared)];",
               "    void (^doneBlock)(BOOL, NSString *) = ^(BOOL ok, NSString *message) {",
               "        __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;",
@@ -1495,11 +1511,12 @@ jobs:
               "- (void)openAppropriatePanel {",
               "    UIWindow *win = [self mainAppWindow]; if (!win) return;",
               "    [self.activePanelVC.view removeFromSuperview]; self.activePanelVC = nil;",
-              "    __weak typeof(self) weakSelf = self;",
+              "    __weak __typeof__(self) weakSelf = self;",
+              "    (void)weakSelf;"
               "    if (![ARVIPMenuStore shared].isKeyAuthenticated) {",
               "        ARVIPKeyEntryViewController *keyVC = [[ARVIPKeyEntryViewController alloc] init];",
-              "        keyVC.onRequestClose = ^{ [weakSelf closePanelWithGlassBreak]; };",
-              "        keyVC.onAuthenticated = ^{ [weakSelf openModMenu]; };",
+              "        keyVC.onRequestClose = ^{ __strong __typeof__(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf closePanelWithGlassBreak]; };",
+              "        keyVC.onAuthenticated = ^{ __strong __typeof__(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf openModMenu]; };",
               "        self.activePanelVC = keyVC;",
               "    } else { [self openModMenu]; return; }",
               '    self.panelVisible = YES; [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
@@ -1509,9 +1526,10 @@ jobs:
               "- (void)openModMenu {",
               "    UIWindow *win = [self mainAppWindow]; if (!win) return;",
               "    [self.activePanelVC.view removeFromSuperview];",
-              "    __weak typeof(self) weakSelf = self;",
+              "    __weak __typeof__(self) weakSelf = self;",
+              "    (void)weakSelf;"
               "    ARVIPVIPModMenuViewController *menuVC = [[ARVIPVIPModMenuViewController alloc] init];",
-              "    menuVC.onRequestClose = ^{ [weakSelf closePanelWithGlassBreak]; };",
+              "    menuVC.onRequestClose = ^{ __strong __typeof__(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf closePanelWithGlassBreak]; };",
               '    self.activePanelVC = menuVC; self.panelVisible = YES; [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
               "    self.activePanelVC.view.frame = win.bounds; [win addSubview:self.activePanelVC.view]; [win bringSubviewToFront:self.toggleButton];",
               "    [[ARVIPESPOverlayView sharedOverlay] triggerGlassEffectGathering:YES];",
