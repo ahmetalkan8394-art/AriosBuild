@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP, inject UI files, patch AriosMenuKey, and resolve headers
+      - name: Extract ZIP, generate full VIP UI + ESP + Key/Glass modules, and resolve SDK headers
         shell: bash
         run: |
           set -euo pipefail
@@ -70,6 +70,7 @@ jobs:
           @property (nonatomic, assign) NSInteger espSubTab;
           @property (nonatomic, assign) BOOL lineESP;
           @property (nonatomic, assign) BOOL skeletonESP;
+          @property (nonatomic, assign) BOOL boxESP;
           @property (nonatomic, assign) BOOL healthBarESP;
           @property (nonatomic, assign) BOOL playerNameESP;
           @property (nonatomic, assign) BOOL distanceESP;
@@ -122,23 +123,24 @@ jobs:
           @property (nonatomic, assign) BOOL safeAimBot150m;
           @property (nonatomic, assign) BOOL aimTargetLine;
           @property (nonatomic, assign) float distanceLimit;
+          @property (nonatomic, assign) float aimFovRadius;
           @property (nonatomic, assign) BOOL ignoreKnocked;
           @property (nonatomic, assign) BOOL ignoreAIBotsAim;
           @property (nonatomic, assign) BOOL visibilityCheck;
 
           @property (nonatomic, copy) NSString *friendIDInput;
           @property (nonatomic, copy) NSString *configProfileName;
-          @property (nonatomic, copy) NSString *newConfigName;
+          @property (nonatomic, copy) NSString *profileDraftName __attribute__((objc_method_family(none)));
           @property (nonatomic, assign) BOOL skipGust;
+          @property (nonatomic, assign) BOOL antiCheatGuard;
+          @property (nonatomic, assign) BOOL antiBanSafeMode;
 
           @end
 
           NS_ASSUME_NONNULL_END
           """
 
-          ui_mm = r"""#import "ARVIPMenuStore.h"
-          #import <QuartzCore/QuartzCore.h>
-          #import <sys/sysctl.h>
+          store_mm = r"""#import "ARVIPMenuStore.h"
 
           @implementation ARVIPMenuStore
 
@@ -155,8 +157,9 @@ jobs:
               if (self = [super init]) {
                   _menuOpacity = 0.96f;
                   _themeIndex = 0;
-                  _lineThickness = 0.8f;
-                  _skeletonThickness = 0.8f;
+                  _lineThickness = 1.2f;
+                  _skeletonThickness = 1.4f;
+                  _boxESP = YES;
                   _instantHitValue = 200000.0f;
                   _fastShootValue = 0.0400f;
                   _magicBulletValue = 5.2f;
@@ -166,14 +169,18 @@ jobs:
                   _flashV3Value = 1.0f;
                   _fastParachuteValue = 8500.0f;
                   _distanceLimit = 150.0f;
+                  _aimFovRadius = 110.0f;
                   _configProfileName = @"Default";
                   _friendIDInput = @"";
-                  _newConfigName = @"";
+                  _profileDraftName = @"";
+                  _antiCheatGuard = YES;
+                  _antiBanSafeMode = YES;
                   _skinCounters = [@{
                       @"Suit": @1, @"Face": @1, @"Bag": @0, @"Helmet": @1, @"Emote": @1, @"Parachute": @1,
                       @"M416": @1, @"AKM": @1, @"SCAR-L": @1, @"M762": @1, @"GROZA": @1, @"AUG": @1,
                       @"M16A4": @1, @"ACE32": @1, @"Kar98-k": @1, @"M24": @1, @"AWM": @1,
-                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1
+                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1,
+                      @"MiniBus": @1, @"PG-117": @1
                   } mutableCopy];
                   _skinToggles = [NSMutableDictionary dictionary];
               }
@@ -181,6 +188,324 @@ jobs:
           }
 
           @end
+          """
+
+          esp_h = r"""#import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+
+          NS_ASSUME_NONNULL_BEGIN
+
+          @interface ARVIPESPTarget : NSObject
+          @property (nonatomic, copy) NSString *name;
+          @property (nonatomic, copy) NSString *weaponName;
+          @property (nonatomic, assign) float distance;
+          @property (nonatomic, assign) float health;
+          @property (nonatomic, assign) BOOL isBot;
+          @property (nonatomic, assign) BOOL isKnocked;
+          @property (nonatomic, assign) BOOL isVisible;
+          @property (nonatomic, assign) CGPoint headPoint;
+          @property (nonatomic, assign) CGPoint footPoint;
+          @property (nonatomic, strong, nullable) NSArray<NSValue *> *bonePoints;
+          @end
+
+          @interface ARVIPESPOverlayView : UIView
+          + (instancetype)sharedOverlay;
+          - (void)attachToKeyWindowIfNeeded;
+          - (void)updateTargets:(NSArray<ARVIPESPTarget *> *)targets;
+          - (void)triggerGlassTransitionOpening:(BOOL)opening;
+          @end
+
+          NS_ASSUME_NONNULL_END
+          """
+
+          esp_mm = r"""#import "ARVIPESPOverlay.h"
+          #import "ARVIPMenuStore.h"
+          #import <QuartzCore/QuartzCore.h>
+          #import <cmath>
+
+          @implementation ARVIPESPTarget
+          @end
+
+          @interface ARVIPESPOverlayView ()
+          @property (nonatomic, strong) NSArray<ARVIPESPTarget *> *currentTargets;
+          @property (nonatomic, strong) CADisplayLink *displayLink;
+          @property (nonatomic, assign) float glassProgress;
+          @property (nonatomic, assign) int glassDirection;
+          @property (nonatomic, assign) CFTimeInterval lastTick;
+          @end
+
+          @implementation ARVIPESPOverlayView
+
+          + (instancetype)sharedOverlay {
+              static ARVIPESPOverlayView *inst;
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  CGRect b = [UIScreen mainScreen].bounds;
+                  inst = [[ARVIPESPOverlayView alloc] initWithFrame:b];
+                  inst.backgroundColor = [UIColor clearColor];
+                  inst.userInteractionEnabled = NO;
+                  inst.opaque = NO;
+                  inst.currentTargets = @[];
+                  inst.glassProgress = 0.0f;
+                  inst.glassDirection = 0;
+                  inst.lastTick = CACurrentMediaTime();
+                  [inst startDisplayLink];
+              });
+              return inst;
+          }
+
+          - (void)triggerGlassTransitionOpening:(BOOL)opening {
+              self.glassDirection = opening ? 1 : -1;
+              if (opening && self.glassProgress <= 0.01f) {
+                  self.glassProgress = 0.12f;
+              } else if (!opening && self.glassProgress >= 0.99f) {
+                  self.glassProgress = 0.88f;
+              }
+              [self attachToKeyWindowIfNeeded];
+              [self setNeedsDisplay];
+          }
+
+          - (void)startDisplayLink {
+              if (self.displayLink) return;
+              self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick)];
+              [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+          }
+
+          - (void)onTick {
+              CFTimeInterval now = CACurrentMediaTime();
+              float dt = (float)MIN(0.05, MAX(0.001, now - self.lastTick));
+              self.lastTick = now;
+
+              if (self.glassDirection != 0) {
+                  self.glassProgress += (float)self.glassDirection * dt * 3.1f;
+                  if (self.glassProgress >= 1.0f) {
+                      self.glassProgress = 1.0f;
+                      self.glassDirection = 0;
+                  } else if (self.glassProgress <= 0.0f) {
+                      self.glassProgress = 0.0f;
+                      self.glassDirection = 0;
+                  }
+              }
+
+              [self attachToKeyWindowIfNeeded];
+              [self setNeedsDisplay];
+          }
+
+          - (void)attachToKeyWindowIfNeeded {
+              UIWindow *win = nil;
+              if (@available(iOS 13.0, *)) {
+                  for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                      if ([scene isKindOfClass:[UIWindowScene class]]) {
+                          UIWindowScene *ws = (UIWindowScene *)scene;
+                          for (UIWindow *w in ws.windows) {
+                              if (w.isKeyWindow) {
+                                  win = w;
+                                  break;
+                              }
+                          }
+                          if (!win && ws.windows.count > 0) {
+                              win = ws.windows.firstObject;
+                          }
+                      }
+                      if (win) break;
+                  }
+              }
+              if (!win) {
+                  win = [UIApplication sharedApplication].keyWindow;
+              }
+              if (win && self.superview != win) {
+                  self.frame = win.bounds;
+                  self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                  [win addSubview:self];
+                  [win bringSubviewToFront:self];
+              }
+          }
+
+          - (void)updateTargets:(NSArray<ARVIPESPTarget *> *)targets {
+              self.currentTargets = targets ?: @[];
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  [self setNeedsDisplay];
+              });
+          }
+
+          - (UIColor *)colorForVisible:(BOOL)visible {
+              if (visible) {
+                  return [UIColor colorWithRed:0.15 green:0.88 blue:0.45 alpha:0.96];
+              }
+              return [UIColor colorWithRed:0.98 green:0.22 blue:0.30 alpha:0.96];
+          }
+
+          - (void)drawGlassEffectInRect:(CGRect)rect context:(CGContextRef)ctx {
+              if (self.glassProgress <= 0.01f) return;
+              float p = self.glassProgress;
+              CGFloat cx = CGRectGetMidX(rect);
+              CGFloat cy = CGRectGetMidY(rect);
+              CGFloat maxSpread = MIN(rect.size.width, rect.size.height) * 0.42f;
+              CGFloat spread = (1.0f - p) * maxSpread;
+
+              const int shardCount = 16;
+              for (int i = 0; i < shardCount; i++) {
+                  float angle = (float)i * (6.2831853f / (float)shardCount) + 0.25f;
+                  CGFloat sx = cx + std::cos(angle) * spread;
+                  CGFloat sy = cy + std::sin(angle) * spread;
+                  CGFloat sz = (12.0f + (i % 4) * 5.5f) * p;
+
+                  CGContextBeginPath(ctx);
+                  CGContextMoveToPoint(ctx, sx, sy - sz);
+                  CGContextAddLineToPoint(ctx, sx + sz * 0.85f, sy + sz * 0.55f);
+                  CGContextAddLineToPoint(ctx, sx - sz * 0.80f, sy + sz * 0.65f);
+                  CGContextClosePath(ctx);
+
+                  CGContextSetFillColorWithColor(ctx, [[UIColor colorWithRed:0.72 green:0.88 blue:1.0 alpha:0.20 * p] CGColor]);
+                  CGContextFillPath(ctx);
+
+                  CGContextBeginPath(ctx);
+                  CGContextMoveToPoint(ctx, sx, sy - sz);
+                  CGContextAddLineToPoint(ctx, sx + sz * 0.85f, sy + sz * 0.55f);
+                  CGContextAddLineToPoint(ctx, sx - sz * 0.80f, sy + sz * 0.65f);
+                  CGContextClosePath(ctx);
+                  CGContextSetStrokeColorWithColor(ctx, [[UIColor colorWithRed:0.92 green:0.97 blue:1.0 alpha:0.65 * p] CGColor]);
+                  CGContextSetLineWidth(ctx, 1.1f);
+                  CGContextStrokePath(ctx);
+              }
+          }
+
+          - (void)drawRect:(CGRect)rect {
+              ARVIPMenuStore *st = [ARVIPMenuStore shared];
+              CGContextRef ctx = UIGraphicsGetCurrentContext();
+              if (!ctx) return;
+
+              [self drawGlassEffectInRect:rect context:ctx];
+
+              CGFloat midX = CGRectGetMidX(rect);
+              CGFloat midY = CGRectGetMidY(rect);
+
+              if (st.aimBotVisual || st.bulletTrack) {
+                  CGFloat fovRadius = MAX(24.0f, MIN(MIN(rect.size.width, rect.size.height) * 0.36f, st.aimFovRadius));
+                  CGContextSetStrokeColorWithColor(ctx, [[UIColor whiteColor] colorWithAlphaComponent:0.80].CGColor);
+                  CGContextSetLineWidth(ctx, 1.4f);
+                  CGContextStrokeEllipseInRect(ctx, CGRectMake(midX - fovRadius, midY - fovRadius, fovRadius * 2.0f, fovRadius * 2.0f));
+              }
+
+              BOOL anyESP = st.lineESP || st.skeletonESP || st.boxESP || st.healthBarESP || st.playerNameESP || st.distanceESP || st.alert360 || st.arTargetLine || st.weaponESP || st.aimTargetLine;
+              if (!anyESP) return;
+
+              CGFloat lineW = MAX(0.5f, st.lineThickness);
+              CGFloat skelW = MAX(0.5f, st.skeletonThickness);
+
+              for (ARVIPESPTarget *t in self.currentTargets) {
+                  if (st.skipAIBotsESP && t.isBot) continue;
+                  if (st.ignoreKnocked && t.isKnocked) continue;
+                  if (st.distanceLimit > 1.0f && t.distance > st.distanceLimit) continue;
+
+                  UIColor *col = [self colorForVisible:t.isVisible];
+                  CGFloat boxH = MAX(22.0f, fabs(t.footPoint.y - t.headPoint.y));
+                  CGFloat boxW = boxH * 0.48f;
+                  CGFloat topY = MIN(t.headPoint.y, t.footPoint.y);
+                  CGFloat cx = (t.headPoint.x + t.footPoint.x) * 0.5f;
+                  CGRect boxRect = CGRectMake(cx - boxW * 0.5f, topY, boxW, boxH);
+
+                  if (st.boxESP) {
+                      CGContextSetStrokeColorWithColor(ctx, col.CGColor);
+                      CGContextSetLineWidth(ctx, lineW);
+                      CGContextStrokeRect(ctx, boxRect);
+                  }
+
+                  if (st.lineESP) {
+                      CGContextSetStrokeColorWithColor(ctx, col.CGColor);
+                      CGContextSetLineWidth(ctx, lineW);
+                      CGContextMoveToPoint(ctx, midX, 0.0f);
+                      CGContextAddLineToPoint(ctx, cx, topY);
+                      CGContextStrokePath(ctx);
+                  }
+
+                  if (st.arTargetLine || st.aimTargetLine) {
+                      CGContextSetStrokeColorWithColor(ctx, [[UIColor cyanColor] colorWithAlphaComponent:0.88].CGColor);
+                      CGContextSetLineWidth(ctx, MAX(1.0f, lineW));
+                      CGContextMoveToPoint(ctx, midX, midY);
+                      CGContextAddLineToPoint(ctx, t.headPoint.x, t.headPoint.y);
+                      CGContextStrokePath(ctx);
+                  }
+
+                  if (st.skeletonESP) {
+                      CGContextSetStrokeColorWithColor(ctx, col.CGColor);
+                      CGContextSetLineWidth(ctx, skelW);
+                      if (t.bonePoints.count >= 2) {
+                          for (NSUInteger i = 0; i + 1 < t.bonePoints.count; i += 2) {
+                              CGPoint p1 = [t.bonePoints[i] CGPointValue];
+                              CGPoint p2 = [t.bonePoints[i + 1] CGPointValue];
+                              CGContextMoveToPoint(ctx, p1.x, p1.y);
+                              CGContextAddLineToPoint(ctx, p2.x, p2.y);
+                              CGContextStrokePath(ctx);
+                          }
+                      } else {
+                          CGFloat headR = MAX(3.5f, boxH * 0.08f);
+                          CGContextStrokeEllipseInRect(ctx, CGRectMake(t.headPoint.x - headR, t.headPoint.y - headR, headR * 2.0f, headR * 2.0f));
+                          CGPoint neck = CGPointMake(cx, topY + boxH * 0.16f);
+                          CGPoint shoulderL = CGPointMake(cx - boxW * 0.42f, topY + boxH * 0.22f);
+                          CGPoint shoulderR = CGPointMake(cx + boxW * 0.42f, topY + boxH * 0.22f);
+                          CGPoint hip = CGPointMake(cx, topY + boxH * 0.56f);
+                          CGPoint hipL = CGPointMake(cx - boxW * 0.28f, topY + boxH * 0.58f);
+                          CGPoint hipR = CGPointMake(cx + boxW * 0.28f, topY + boxH * 0.58f);
+                          CGPoint footL = CGPointMake(cx - boxW * 0.34f, t.footPoint.y);
+                          CGPoint footR = CGPointMake(cx + boxW * 0.34f, t.footPoint.y);
+
+                          CGContextMoveToPoint(ctx, t.headPoint.x, t.headPoint.y + headR);
+                          CGContextAddLineToPoint(ctx, neck.x, neck.y);
+                          CGContextAddLineToPoint(ctx, hip.x, hip.y);
+                          CGContextMoveToPoint(ctx, shoulderL.x, shoulderL.y);
+                          CGContextAddLineToPoint(ctx, shoulderR.x, shoulderR.y);
+                          CGContextMoveToPoint(ctx, hip.x, hip.y);
+                          CGContextAddLineToPoint(ctx, hipL.x, hipL.y);
+                          CGContextAddLineToPoint(ctx, footL.x, footL.y);
+                          CGContextMoveToPoint(ctx, hip.x, hip.y);
+                          CGContextAddLineToPoint(ctx, hipR.x, hipR.y);
+                          CGContextAddLineToPoint(ctx, footR.x, footR.y);
+                          CGContextStrokePath(ctx);
+                      }
+                  }
+
+                  if (st.healthBarESP) {
+                      CGFloat hpRatio = MAX(0.0f, MIN(1.0f, t.health / 100.0f));
+                      CGFloat barX = boxRect.origin.x - 6.0f;
+                      CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0.1 alpha:0.65].CGColor);
+                      CGContextFillRect(ctx, CGRectMake(barX, boxRect.origin.y, 3.5f, boxRect.size.height));
+                      CGContextSetFillColorWithColor(ctx, col.CGColor);
+                      CGFloat fillH = boxRect.size.height * hpRatio;
+                      CGContextFillRect(ctx, CGRectMake(barX, boxRect.origin.y + (boxRect.size.height - fillH), 3.5f, fillH));
+                  }
+
+                  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+                  if (st.playerNameESP && t.name.length > 0) [parts addObject:t.name];
+                  if (st.distanceESP) [parts addObject:[NSString stringWithFormat:@"%.0fm", t.distance]];
+                  if (st.weaponESP && t.weaponName.length > 0) [parts addObject:t.weaponName];
+                  if (parts.count > 0) {
+                      NSString *txt = [parts componentsJoinedByString:@" • "];
+                      NSDictionary *attrs = @{
+                          NSFontAttributeName: [UIFont boldSystemFontOfSize:10.5f],
+                          NSForegroundColorAttributeName: col
+                      };
+                      [txt drawAtPoint:CGPointMake(boxRect.origin.x, MAX(4.0f, boxRect.origin.y - 14.0f)) withAttributes:attrs];
+                  }
+
+                  if (st.alert360 && t.distance < 45.0f) {
+                      CGFloat alertR = 46.0f;
+                      CGPoint dir = CGPointMake(cx - midX, topY - midY);
+                      CGFloat len = MAX(1.0f, hypot(dir.x, dir.y));
+                      CGPoint tip = CGPointMake(midX + (dir.x / len) * alertR, midY + (dir.y / len) * alertR);
+                      CGContextSetFillColorWithColor(ctx, col.CGColor);
+                      CGContextFillEllipseInRect(ctx, CGRectMake(tip.x - 4.0f, tip.y - 4.0f, 8.0f, 8.0f));
+                  }
+              }
+          }
+
+          @end
+          """
+
+          ui_mm = r"""#import "ARVIPMenuStore.h"
+          #import "ARVIPESPOverlay.h"
+          #import <QuartzCore/QuartzCore.h>
+          #import <sys/sysctl.h>
 
           @interface ARVIPMenuController : UIViewController <UITableViewDataSource, UITableViewDelegate>
           @property (nonatomic, assign) ARVIPMainTab currentTab;
@@ -190,6 +515,10 @@ jobs:
           @end
 
           @implementation ARVIPMenuController
+
+          - (BOOL)isPadDevice {
+              return [[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad;
+          }
 
           - (NSArray<NSString *> *)tabTitles {
               return @[@"Main", @"ESP", @"Memory", @"Skins", @"Aim", @"Friend", @"Settings"];
@@ -227,6 +556,7 @@ jobs:
                           @{@"title": @"Player Overlay", @"icon": @"person.crop.rectangle", @"rows": @[
                               @{@"label": @"Line ESP", @"type": @"switch", @"value": @(st.lineESP), @"key": @"lineESP"},
                               @{@"label": @"Skeleton", @"type": @"switch", @"value": @(st.skeletonESP), @"key": @"skeletonESP"},
+                              @{@"label": @"Box ESP", @"type": @"switch", @"value": @(st.boxESP), @"key": @"boxESP"},
                               @{@"label": @"Health Bar", @"type": @"switch", @"value": @(st.healthBarESP), @"key": @"healthBarESP"},
                               @{@"label": @"Player Name", @"type": @"switch", @"value": @(st.playerNameESP), @"key": @"playerNameESP"},
                               @{@"label": @"Distance", @"type": @"switch", @"value": @(st.distanceESP), @"key": @"distanceESP"},
@@ -314,7 +644,9 @@ jobs:
                               @{@"label": @"MotoBike", @"type": @"counter", @"skinKey": @"MotoBike"},
                               @{@"label": @"BigFoot", @"type": @"counter", @"skinKey": @"BigFoot"},
                               @{@"label": @"Mirado", @"type": @"counter", @"skinKey": @"Mirado"},
-                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"}
+                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"},
+                              @{@"label": @"MiniBus", @"type": @"counter", @"skinKey": @"MiniBus"},
+                              @{@"label": @"PG-117", @"type": @"counter", @"skinKey": @"PG-117"}
                           ]}
                       ];
                   case ARVIPMainTabAim:
@@ -331,7 +663,8 @@ jobs:
                               @{@"label": @"Target Line", @"type": @"switch", @"value": @(st.aimTargetLine), @"key": @"aimTargetLine"}
                           ]},
                           @{@"title": @"Range & FOV", @"icon": @"circle.dashed", @"rows": @[
-                              @{@"label": @"Distance Limit", @"type": @"slider", @"value": @(st.distanceLimit), @"min": @30, @"max": @500, @"fmt": @"%.1f m", @"key": @"distanceLimit"}
+                              @{@"label": @"Distance Limit", @"type": @"slider", @"value": @(st.distanceLimit), @"min": @30, @"max": @500, @"fmt": @"%.1f m", @"key": @"distanceLimit"},
+                              @{@"label": @"Aim FOV Radius", @"type": @"slider", @"value": @(st.aimFovRadius), @"min": @25, @"max": @280, @"fmt": @"%.0f px", @"key": @"aimFovRadius"}
                           ]},
                           @{@"title": @"Filters & Visibility", @"icon": @"line.3.horizontal.decrease.circle", @"rows": @[
                               @{@"label": @"Ignore Knocked", @"type": @"switch", @"value": @(st.ignoreKnocked), @"key": @"ignoreKnocked"},
@@ -360,12 +693,13 @@ jobs:
                       return @[
                           @{@"title": @"Config Profiles", @"icon": @"folder.fill", @"rows": @[
                               @{@"label": @"Active Profile", @"type": @"info", @"detail": st.configProfileName},
-                              @{@"label": @"New config name...", @"type": @"info", @"detail": st.newConfigName.length ? st.newConfigName : @"Default"}
+                              @{@"label": @"New config name...", @"type": @"info", @"detail": st.profileDraftName.length ? st.profileDraftName : @"Default"}
                           ]},
-                          @{@"title": @"Utilities", @"icon": @"wrench.and.screwdriver.fill", @"rows": @[
-                              @{@"label": @"Bypass", @"type": @"info", @"detail": @"Ready"},
-                              @{@"label": @"Skip Gust", @"type": @"switch", @"value": @(st.skipGust), @"key": @"skipGust"},
-                              @{@"label": @"RESET GUEST", @"type": @"action", @"action": @"resetGuest"}
+                          @{@"title": @"Protection & Utilities", @"icon": @"wrench.and.screwdriver.fill", @"rows": @[
+                              @{@"label": @"Anti-Cheat Guard", @"type": @"switch", @"value": @(st.antiCheatGuard), @"key": @"antiCheatGuard"},
+                              @{@"label": @"Anti-Ban Safe Mode", @"type": @"switch", @"value": @(st.antiBanSafeMode), @"key": @"antiBanSafeMode"},
+                              @{@"label": @"Bypass", @"type": @"info", @"detail": @"Active"},
+                              @{@"label": @"Skip Gust", @"type": @"switch", @"value": @(st.skipGust), @"key": @"skipGust"}
                           ]},
                           @{@"title": @"Device Telemetry", @"icon": @"iphone", @"rows": @[
                               @{@"label": @"iOS", @"type": @"info", @"detail": iosVer},
@@ -380,47 +714,57 @@ jobs:
 
           - (void)viewDidLoad {
               [super viewDidLoad];
+              [[ARVIPESPOverlayView sharedOverlay] attachToKeyWindowIfNeeded];
+              [[ARVIPESPOverlayView sharedOverlay] triggerGlassTransitionOpening:YES];
+
               self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.25];
               self.tabButtons = [NSMutableArray array];
 
-              CGFloat w = MIN(self.view.bounds.size.width - 48, 760);
-              CGFloat h = MIN(self.view.bounds.size.height - 36, 460);
+              BOOL isPad = [self isPadDevice];
+              CGFloat maxW = isPad ? 900.0f : MIN(self.view.bounds.size.width - 44.0f, 640.0f);
+              CGFloat maxH = isPad ? 580.0f : MIN(self.view.bounds.size.height - 32.0f, 360.0f);
+              CGFloat w = isPad ? MIN(self.view.bounds.size.width - 60.0f, maxW) : maxW;
+              CGFloat h = isPad ? MIN(self.view.bounds.size.height - 48.0f, maxH) : maxH;
+
               self.panelView = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - w) * 0.5,
                                                                         (self.view.bounds.size.height - h) * 0.5, w, h)];
-              self.panelView.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.13 alpha:[ARVIPMenuStore shared].menuOpacity];
+              self.panelView.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:[ARVIPMenuStore shared].menuOpacity];
               self.panelView.layer.cornerRadius = 18;
-              self.panelView.layer.borderWidth = 1;
-              self.panelView.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.12].CGColor;
+              self.panelView.layer.borderWidth = 1.2f;
+              self.panelView.layer.borderColor = [[UIColor colorWithRed:0.65 green:0.78 blue:0.96 alpha:0.35] CGColor];
               self.panelView.clipsToBounds = YES;
               [self.view addSubview:self.panelView];
 
-              CGFloat railW = 190;
+              CGFloat railW = isPad ? 220.0f : 170.0f;
               UIView *rail = [[UIView alloc] initWithFrame:CGRectMake(0, 0, railW, h)];
-              rail.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.10 alpha:1.0];
+              rail.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.11 alpha:1.0];
               [self.panelView addSubview:rail];
 
-              UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(14, 14, railW - 28, 22)];
+              UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(14, 14, railW - 28, 24)];
               brand.text = @"AR IOS VIP";
               brand.textColor = [UIColor whiteColor];
-              brand.font = [UIFont boldSystemFontOfSize:16];
+              brand.font = [UIFont boldSystemFontOfSize:(isPad ? 20.0f : 16.0f)];
               [rail addSubview:brand];
 
-              UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, railW - 28, 16)];
-              sub.text = @"iOS Pro • v4.7";
-              sub.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+              UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 38, railW - 28, 16)];
+              sub.text = @"Metal VIP • v4.7";
+              sub.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
               sub.font = [UIFont systemFontOfSize:11];
               [rail addSubview:sub];
 
               NSArray *titles = [self tabTitles];
               NSArray *icons = [self tabSystemIcons];
+              CGFloat rowH = isPad ? 46.0f : 34.0f;
+              CGFloat stepY = isPad ? 52.0f : 38.0f;
               for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
                   UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-                  btn.frame = CGRectMake(10, 64 + i * 42, railW - 20, 36);
+                  btn.frame = CGRectMake(10, 62 + i * stepY, railW - 20, rowH);
                   btn.tag = i;
                   btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
                   btn.layer.cornerRadius = 10;
                   btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
                   btn.imageEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 0);
+                  btn.titleLabel.font = [UIFont systemFontOfSize:(isPad ? 15.0f : 13.0f) weight:UIFontWeightSemibold];
                   [btn setTitle:titles[i] forState:UIControlStateNormal];
                   if (@available(iOS 13.0, *)) {
                       [btn setImage:[UIImage systemImageNamed:icons[i]] forState:UIControlStateNormal];
@@ -431,13 +775,14 @@ jobs:
               }
 
               UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-              closeBtn.frame = CGRectMake(w - 42, 12, 30, 30);
-              [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+              closeBtn.frame = CGRectMake(w - 42, 10, 30, 30);
+              [closeBtn setTitle:@"X" forState:UIControlStateNormal];
+              closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
               [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
               [closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
               [self.panelView addSubview:closeBtn];
 
-              self.contentTable = [[UITableView alloc] initWithFrame:CGRectMake(railW, 52, w - railW, h - 52) style:UITableViewStyleInsetGrouped];
+              self.contentTable = [[UITableView alloc] initWithFrame:CGRectMake(railW, 46, w - railW, h - 46) style:UITableViewStyleInsetGrouped];
               self.contentTable.backgroundColor = [UIColor clearColor];
               self.contentTable.dataSource = self;
               self.contentTable.delegate = self;
@@ -448,7 +793,7 @@ jobs:
 
           - (void)refreshTabStyles {
               for (UIButton *btn in self.tabButtons) {
-                  BOOL active = (btn.tag == self.currentTab);
+                  BOOL active = (btn.tag == (NSInteger)self.currentTab);
                   btn.backgroundColor = active ? [UIColor colorWithRed:0.36 green:0.25 blue:0.88 alpha:0.35] : [UIColor clearColor];
                   btn.tintColor = active ? [UIColor whiteColor] : [UIColor colorWithWhite:0.65 alpha:1.0];
                   [btn setTitleColor:(active ? [UIColor whiteColor] : [UIColor colorWithWhite:0.65 alpha:1.0]) forState:UIControlStateNormal];
@@ -457,11 +802,12 @@ jobs:
           }
 
           - (void)onSelectTab:(UIButton *)sender {
-              self.currentTab = sender.tag;
+              self.currentTab = (ARVIPMainTab)sender.tag;
               [self refreshTabStyles];
           }
 
           - (void)onClose {
+              [[ARVIPESPOverlayView sharedOverlay] triggerGlassTransitionOpening:NO];
               [self dismissViewControllerAnimated:YES completion:nil];
           }
 
@@ -486,7 +832,7 @@ jobs:
               }
               cell.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
               cell.textLabel.textColor = [UIColor whiteColor];
-              cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+              cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
               cell.accessoryView = nil;
 
               NSDictionary *row = [self sectionsForCurrentTab][indexPath.section][@"rows"][indexPath.row];
@@ -550,9 +896,6 @@ jobs:
                       NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
                       if (clip.length > 0) st.friendIDInput = clip;
                       [tableView reloadData];
-                  } else if ([act isEqualToString:@"resetGuest"]) {
-                      st.configProfileName = @"Default";
-                      [tableView reloadData];
                   }
               }
           }
@@ -569,6 +912,12 @@ jobs:
 
           with open(os.path.join(src_root, "ARVIPMenuStore.h"), "w", encoding="utf-8") as f:
               f.write(store_h)
+          with open(os.path.join(src_root, "ARVIPMenuStore.mm"), "w", encoding="utf-8") as f:
+              f.write(store_mm)
+          with open(os.path.join(src_root, "ARVIPESPOverlay.h"), "w", encoding="utf-8") as f:
+              f.write(esp_h)
+          with open(os.path.join(src_root, "ARVIPESPOverlay.mm"), "w", encoding="utf-8") as f:
+              f.write(esp_mm)
           with open(os.path.join(src_root, "ARVIPMenuUI.mm"), "w", encoding="utf-8") as f:
               f.write(ui_mm)
 
