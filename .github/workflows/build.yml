@@ -1,4 +1,4 @@
-name: Build AR IOS VIP Full Dylib v18
+name: Build AR IOS VIP Full Dylib v19
 
 on:
   workflow_dispatch:
@@ -96,10 +96,10 @@ jobs:
           existing_key_src = re.sub(
               r"-\s*\(void\)\s*setTopResetGuestVisible:\s*\(BOOL\)\s*visible\s*\{.*?\n\}",
               nl([
-                  "- (void)setTopResetGuestVisible:(BOOL)visible {",
-                  "    [_topResetGuestBtn removeFromSuperview];",
-                  "    _topResetGuestBtn = nil;",
-                  "}",
+              "- (void)setTopResetGuestVisible:(BOOL)visible {",
+              "    [_topResetGuestBtn removeFromSuperview];",
+              "    _topResetGuestBtn = nil;",
+              "}",
               ]).rstrip("\n"),
               existing_key_src,
               flags=re.DOTALL,
@@ -108,16 +108,16 @@ jobs:
           existing_key_src = re.sub(
               r"-\s*\(void\)\s*openSupport\s*\{.*?\n\}",
               nl([
-                  "- (void)openSupport {",
+              "- (void)openSupport {",
                   '    NSURL *appUrl = [NSURL URLWithString:@"tg://resolve?domain=aremreee"];',
                   '    NSURL *webUrl = [NSURL URLWithString:@"https://t.me/aremreee"];',
-                  "    UIApplication *app = [UIApplication sharedApplication];",
-                  "    if (appUrl && [app canOpenURL:appUrl]) {",
-                  "        [app openURL:appUrl options:@{} completionHandler:nil];",
-                  "    } else if (webUrl) {",
-                  "        [app openURL:webUrl options:@{} completionHandler:nil];",
-                  "    }",
-                  "}",
+              "    UIApplication *app = [UIApplication sharedApplication];",
+              "    if (appUrl && [app canOpenURL:appUrl]) {",
+              "        [app openURL:appUrl options:@{} completionHandler:nil];",
+              "    } else if (webUrl) {",
+              "        [app openURL:webUrl options:@{} completionHandler:nil];",
+              "    }",
+              "}",
               ]).rstrip("\n"),
               existing_key_src,
               flags=re.DOTALL,
@@ -1122,12 +1122,12 @@ jobs:
               "    static dispatch_once_t onceToken;",
               "    dispatch_once(&onceToken, ^{ ARVIPBindRuntimeOffsetTable(); _dyld_register_func_for_add_image(&ARVIPImageAddedCallback); });",
               "}",
-                            "@interface ARVIPDynamicServerBridge : NSObject",
+              "@interface ARVIPDynamicServerBridge : NSObject",
               "+ (instancetype)shared;",
               "- (void)verifyAndApplyKey:(NSString *)keyValue completion:(void (^ _Nullable)(BOOL ok, NSString *message))completion;",
               "- (void)dispatchDynamicServerRequest:(NSString *)rawQueryOrPath completion:(void (^ _Nullable)(NSDictionary * _Nullable payload, NSString *rawText))completion;",
               "@end",
-"@interface ARVIPFloatAndPanelHost : NSObject",
+              "@interface ARVIPFloatAndPanelHost : NSObject",
               "@property (nonatomic, strong, nullable) UIWindow *hostWindow;",
               "@property (nonatomic, strong, nullable) UIButton *toggleButton;",
               "@property (nonatomic, assign) BOOL panelVisible;",
