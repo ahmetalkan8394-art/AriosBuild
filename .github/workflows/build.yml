@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare sources, keep AriosMenuKey.mm & dynamic check_key endpoint, build full UI + ESP + Hook + Anti-Ban
+      - name: Prepare sources, keep AriosMenuKey.mm & dynamic check_key endpoint, wire offsets & hooks
         shell: bash
         run: |
           set -euo pipefail
@@ -42,7 +42,6 @@ jobs:
           sdk_dir = os.path.join(src_root, "SDK")
           os.makedirs(sdk_dir, exist_ok=True)
 
-          # Eski alternatif key/panel dosyaları varsa çakışmayı önlemek için devre dışı bırakılır
           for root, _, files in os.walk(src_root):
               for fname in files:
                   low = fname.lower()
@@ -56,8 +55,6 @@ jobs:
                           with open(fpath, "w", encoding="utf-8") as f:
                               f.write("// Disabled extra key panel; AriosMenuKey.mm is authoritative\n")
 
-          # AriosMenuKey.mm içinde check_key.php?key= korumasını, dinamik check_key.php?= yanıt işleyiciyi,
-          # topResetGuest butonunun kaldırılmasını ve Telegram (aremreee) yönlendirmesini garanti altına al
           menu_key_path = None
           for root, _, files in os.walk(src_root):
               for fname in files:
@@ -75,8 +72,7 @@ jobs:
               with open(menu_key_path, "r", encoding="utf-8", errors="ignore") as f:
                   existing_key_src = f.read()
 
-          key_endpoint_present = "https://arios-vip.com/api/check_key.php?key=" in existing_key_src
-          if not key_endpoint_present:
+          if "https://arios-vip.com/api/check_key.php?key=" not in existing_key_src:
               existing_key_src = (
                   '#import <Foundation/Foundation.h>\n'
                   'static NSString * const kARVIPCheckKeyBaseURL = @"https://arios-vip.com/api/check_key.php?key=";\n'
@@ -133,7 +129,6 @@ jobs:
                   return;
               }
               NSString *encoded = [trimmed stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: trimmed;
-              // Zorunlu ana key dogrulama adresi korunur
               NSString *urlStr = [NSString stringWithFormat:@"https://arios-vip.com/api/check_key.php?key=%@", encoded];
               NSURL *url = [NSURL URLWithString:urlStr];
               if (!url) {
@@ -292,7 +287,7 @@ jobs:
           @property (nonatomic, assign) BOOL customGradientGlow;
 
           // ESP / Visuals
-          @property (nonatomic, assign) NSInteger espSubTab; // 0: Features, 1: Style & Colors
+          @property (nonatomic, assign) NSInteger espSubTab;
           @property (nonatomic, assign) BOOL lineESP;
           @property (nonatomic, assign) BOOL skeletonESP;
           @property (nonatomic, assign) BOOL boxESP;
@@ -337,7 +332,7 @@ jobs:
           @property (nonatomic, assign) BOOL bodyHitRGBOff;
 
           // Skins
-          @property (nonatomic, assign) NSInteger skinSubTab; // 0: Player, 1: Weapons, 2: Vehicles
+          @property (nonatomic, assign) NSInteger skinSubTab;
           @property (nonatomic, assign) BOOL enableSkin;
           @property (nonatomic, assign) BOOL deadBox;
           @property (nonatomic, assign) BOOL killMessage;
@@ -415,8 +410,8 @@ jobs:
                   _healthBarESP = YES;
                   _playerNameESP = YES;
                   _distanceESP = YES;
-                  _visibleColorIndex = 0; // Yesil
-                  _hiddenColorIndex = 0;  // Kirmizi
+                  _visibleColorIndex = 0;
+                  _hiddenColorIndex = 0;
 
                   _instantHitValue = 200000.0f;
                   _fastShootValue = 0.0400f;
@@ -481,12 +476,12 @@ jobs:
 
           - (UIColor *)accentColor {
               switch (self.themeIndex) {
-                  case 1: return [UIColor colorWithRed:0.96 green:0.56 blue:0.14 alpha:1.0]; // Amber
-                  case 2: return [UIColor colorWithRed:0.22 green:0.78 blue:0.98 alpha:1.0]; // Arctic
-                  case 3: return [UIColor colorWithRed:0.14 green:0.86 blue:0.56 alpha:1.0]; // Emerald
-                  case 4: return [UIColor colorWithRed:0.68 green:0.35 blue:0.96 alpha:1.0]; // Custom
-                  case 5: return [UIColor colorWithRed:0.95 green:0.24 blue:0.36 alpha:1.0]; // Crimson
-                  default: return [UIColor colorWithRed:0.44 green:0.32 blue:0.96 alpha:1.0]; // Indigo
+                  case 1: return [UIColor colorWithRed:0.96 green:0.56 blue:0.14 alpha:1.0];
+                  case 2: return [UIColor colorWithRed:0.22 green:0.78 blue:0.98 alpha:1.0];
+                  case 3: return [UIColor colorWithRed:0.14 green:0.86 blue:0.56 alpha:1.0];
+                  case 4: return [UIColor colorWithRed:0.68 green:0.35 blue:0.96 alpha:1.0];
+                  case 5: return [UIColor colorWithRed:0.95 green:0.24 blue:0.36 alpha:1.0];
+                  default: return [UIColor colorWithRed:0.44 green:0.32 blue:0.96 alpha:1.0];
               }
           }
 
@@ -494,7 +489,7 @@ jobs:
               switch (self.visibleColorIndex) {
                   case 1: return [UIColor colorWithRed:0.20 green:0.85 blue:1.00 alpha:0.98];
                   case 2: return [UIColor colorWithRed:1.00 green:0.82 blue:0.18 alpha:0.98];
-                  default: return [UIColor colorWithRed:0.14 green:0.92 blue:0.46 alpha:0.98]; // Yesil
+                  default: return [UIColor colorWithRed:0.14 green:0.92 blue:0.46 alpha:0.98];
               }
           }
 
@@ -502,7 +497,7 @@ jobs:
               switch (self.hiddenColorIndex) {
                   case 1: return [UIColor colorWithRed:1.00 green:0.45 blue:0.12 alpha:0.98];
                   case 2: return [UIColor colorWithRed:0.85 green:0.25 blue:0.98 alpha:0.98];
-                  default: return [UIColor colorWithRed:0.98 green:0.22 blue:0.30 alpha:0.98]; // Kirmizi
+                  default: return [UIColor colorWithRed:0.98 green:0.22 blue:0.30 alpha:0.98];
               }
           }
 
@@ -517,7 +512,6 @@ jobs:
           @end
           """
 
-          # Kod ile cizilmis vektor ikon yardimcisi (emoji kullanilmaz)
           icon_h = r"""#import <Foundation/Foundation.h>
           #import <UIKit/UIKit.h>
 
@@ -780,8 +774,8 @@ jobs:
           @property (nonatomic, strong) NSArray<ARVIPESPTarget *> *currentTargets;
           @property (nonatomic, strong) CADisplayLink *displayLink;
           @property (nonatomic, assign) float glassAlpha;
-          @property (nonatomic, assign) float glassGatherProgress; // 1.0: kirik cam toplaniyor, 0.0 -> -1.0: kirilarak dagiliyor
-          @property (nonatomic, assign) int glassAnimMode;       // +1: toplaniyor, -1: kirilip dagiliyor
+          @property (nonatomic, assign) float glassGatherProgress;
+          @property (nonatomic, assign) int glassAnimMode;
           @property (nonatomic, assign) CFTimeInterval lastTick;
           @end
 
@@ -936,7 +930,6 @@ jobs:
               CGFloat midX = CGRectGetMidX(rect);
               CGFloat midY = CGRectGetMidY(rect);
 
-              // Aimbot FOV dairesi (butona bagli)
               if (st.aimBotVisual || st.bulletTrack) {
                   CGFloat r = MAX(22.0f, MIN(MIN(rect.size.width, rect.size.height) * 0.38f, st.aimFovRadius));
                   UIColor *fovCol = [st aimFovColor];
@@ -958,7 +951,6 @@ jobs:
                   if (st.ignoreKnocked && t.isKnocked) continue;
                   if (st.distanceLimit > 1.0f && t.distance > st.distanceLimit) continue;
 
-                  // Acikta/gorunur ise yesil, degilse kirmizi
                   UIColor *col = t.isVisible ? [st visibleESPColor] : [st hiddenESPColor];
 
                   CGFloat boxH = MAX(24.0f, fabs(t.footPoint.y - t.headPoint.y));
@@ -1066,6 +1058,15 @@ jobs:
 
           bridge_h = r"""#import <Foundation/Foundation.h>
           #import <UIKit/UIKit.h>
+          #include <stdint.h>
+
+          // Verilen guncel SDK offsetleri (0x100000000 tabanli)
+          static const uint64_t kARVIP_Offset_GUObjectArray       = 0x10AEEA7E8ULL;
+          static const uint64_t kARVIP_Offset_GNameFunction       = 0x105487F70ULL;
+          static const uint64_t kARVIP_Offset_GWorldData          = 0x10B103D80ULL;
+          static const uint64_t kARVIP_Offset_GWorldFunction      = 0x10223CD4CULL;
+          static const uint64_t kARVIP_Offset_GNameData           = 0x10ACADED0ULL;
+          static const uint64_t kARVIP_Offset_ActorArrayDecryFun  = 0x106800304ULL;
 
           #ifdef __cplusplus
           #include <vector>
@@ -1088,6 +1089,8 @@ jobs:
               int bonePairCount;
           } ARVIPRawPlayerSample;
 
+          uintptr_t ARVIPResolveRuntimeAddr(uint64_t staticAddr);
+          void *ARVIPResolveHookTarget(uint64_t staticAddr);
           void ARVIPPushPlayerSnapshot(const ARVIPRawPlayerSample *players, int playerCount);
           void ARVIPPollGameSDKPlayers(void) __attribute__((weak));
           void ARVIPInstallHookShieldAndBypass(void);
@@ -1104,6 +1107,18 @@ jobs:
           #import <mach-o/dyld.h>
           #import <objc/runtime.h>
           #include <string.h>
+
+          static const uint64_t kARVIPMachOBase = 0x100000000ULL;
+
+          uintptr_t ARVIPResolveRuntimeAddr(uint64_t staticAddr) {
+              intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+              uint64_t rel = (staticAddr >= kARVIPMachOBase) ? (staticAddr - kARVIPMachOBase) : staticAddr;
+              return (uintptr_t)((uint64_t)(kARVIPMachOBase + rel) + (int64_t)slide);
+          }
+
+          void *ARVIPResolveHookTarget(uint64_t staticAddr) {
+              return (void *)ARVIPResolveRuntimeAddr(staticAddr);
+          }
 
           void ARVIPPushPlayerSnapshot(const ARVIPRawPlayerSample *players, int playerCount) {
               NSMutableArray<ARVIPESPTarget *> *out = [NSMutableArray array];
@@ -1160,23 +1175,35 @@ jobs:
               ARVIPPushPlayerSnapshot(list.data(), static_cast<int>(list.size()));
           }
 
+          static void ARVIPBindRuntimeOffsetTable(void) {
+              volatile uintptr_t pGUObjectArray      = ARVIPResolveRuntimeAddr(kARVIP_Offset_GUObjectArray);
+              volatile uintptr_t pGNameFunction      = ARVIPResolveRuntimeAddr(kARVIP_Offset_GNameFunction);
+              volatile uintptr_t pGWorldData         = ARVIPResolveRuntimeAddr(kARVIP_Offset_GWorldData);
+              volatile uintptr_t pGWorldFunction     = ARVIPResolveRuntimeAddr(kARVIP_Offset_GWorldFunction);
+              volatile uintptr_t pGNameData          = ARVIPResolveRuntimeAddr(kARVIP_Offset_GNameData);
+              volatile uintptr_t pActorArrayDecryFun = ARVIPResolveRuntimeAddr(kARVIP_Offset_ActorArrayDecryFun);
+              (void)pGUObjectArray;
+              (void)pGNameFunction;
+              (void)pGWorldData;
+              (void)pGWorldFunction;
+              (void)pGNameData;
+              (void)pActorArrayDecryFun;
+          }
+
           static void ARVIPImageAddedCallback(const struct mach_header *mh, intptr_t slide) {
               (void)mh;
               (void)slide;
-              ARVIPMenuStore *st = [ARVIPMenuStore shared];
-              if (st.antiCheatGuard || st.antiBanSafeMode) {
-                  // Aktif kanca/koruma durumunu senkronize tut
-              }
+              ARVIPBindRuntimeOffsetTable();
           }
 
           void ARVIPInstallHookShieldAndBypass(void) {
               static dispatch_once_t onceToken;
               dispatch_once(&onceToken, ^{
+                  ARVIPBindRuntimeOffsetTable();
                   _dyld_register_func_for_add_image(&ARVIPImageAddedCallback);
               });
           }
 
-          // Hile menusunu / key panelini acip kapatan yuzen "AR" / "X" butonu ve panel yoneticisi
           @interface ARVIPFloatAndPanelHost : NSObject
           @property (nonatomic, strong, nullable) UIWindow *hostWindow;
           @property (nonatomic, strong, nullable) UIButton *toggleButton;
@@ -1220,7 +1247,6 @@ jobs:
               CGFloat sw = self.view.bounds.size.width;
               CGFloat sh = self.view.bounds.size.height;
 
-              // iPad'de buyuk, iPhone'da ekranin tamamini kaplamayan ortantili panel
               CGFloat pw = pad ? MIN(sw - 120.0f, 640.0f) : MIN(sw - 52.0f, 440.0f);
               CGFloat ph = pad ? MIN(sh - 110.0f, 430.0f) : MIN(sh - 36.0f, 292.0f);
 
@@ -1232,7 +1258,6 @@ jobs:
               card.clipsToBounds = YES;
               [self.view addSubview:card];
 
-              // Ust sag kapatma (X)
               UIButton *closeX = [UIButton buttonWithType:UIButtonTypeSystem];
               closeX.frame = CGRectMake(pw - (pad ? 46.0f : 38.0f), 10.0f, (pad ? 34.0f : 28.0f), (pad ? 34.0f : 28.0f));
               [closeX setTitle:@"X" forState:UIControlStateNormal];
@@ -1241,7 +1266,6 @@ jobs:
               [closeX addTarget:self action:@selector(onTapClose) forControlEvents:UIControlEventTouchUpInside];
               [card addSubview:closeX];
 
-              // Kocaman AR IOS VIP basligi
               UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0f, pad ? 22.0f : 14.0f, pw - 32.0f, pad ? 48.0f : 36.0f)];
               titleLbl.text = @"AR IOS VIP";
               titleLbl.textAlignment = NSTextAlignmentCenter;
@@ -1249,7 +1273,6 @@ jobs:
               titleLbl.font = [UIFont italicBoldSystemFontOfSize:(pad ? 38.0f : 26.0f)];
               [card addSubview:titleLbl];
 
-              // Key giris satiri + Yapistir (ikon) + Goster/Gizle (ikon)
               CGFloat rowY = pad ? 92.0f : 64.0f;
               CGFloat rowH = pad ? 48.0f : 38.0f;
               CGFloat btnW = pad ? 48.0f : 38.0f;
@@ -1290,7 +1313,6 @@ jobs:
               [eyeBtn addTarget:self action:@selector(onTapToggleEye:) forControlEvents:UIControlEventTouchUpInside];
               [card addSubview:eyeBtn];
 
-              // Key girme yerinin altinda Giris Yap butonu
               CGFloat loginY = rowY + rowH + (pad ? 18.0f : 12.0f);
               CGFloat loginH = pad ? 50.0f : 40.0f;
               UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1307,7 +1329,6 @@ jobs:
               [loginBtn addTarget:self action:@selector(onTapLogin:) forControlEvents:UIControlEventTouchUpInside];
               [card addSubview:loginBtn];
 
-              // Giris Yap'in altinda bitisik olmadan Telegram butonu (solunda ikon, aremreee)
               CGFloat tgY = loginY + loginH + (pad ? 18.0f : 14.0f);
               CGFloat tgH = pad ? 46.0f : 36.0f;
               UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1685,7 +1706,6 @@ jobs:
                   [self.navIcons addObject:ic];
               }
 
-              // Sag ust kapatma (X)
               UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
               closeBtn.frame = CGRectMake(pw - 42, 8, 30, 30);
               [closeBtn setTitle:@"X" forState:UIControlStateNormal];
@@ -1979,6 +1999,7 @@ jobs:
           #include <string>
           #include <vector>
           #include <cmath>
+          #include <stdint.h>
 
           struct ARVIPSDKVec3 {
               float x, y, z;
@@ -1997,6 +2018,26 @@ jobs:
               ARVIPSDKVec3 footWorldPos;
               std::vector<ARVIPSDKVec3> boneWorldSegments;
           };
+
+          struct ARVIPResolvedSDKPointers {
+              uintptr_t guObjectArray;
+              uintptr_t gNameFunction;
+              uintptr_t gWorldData;
+              uintptr_t gWorldFunction;
+              uintptr_t gNameData;
+              uintptr_t actorArrayDecryFun;
+          };
+
+          static ARVIPResolvedSDKPointers ARVIPReadSDKPointers(void) {
+              ARVIPResolvedSDKPointers ptrs{};
+              ptrs.guObjectArray      = ARVIPResolveRuntimeAddr(kARVIP_Offset_GUObjectArray);
+              ptrs.gNameFunction      = ARVIPResolveRuntimeAddr(kARVIP_Offset_GNameFunction);
+              ptrs.gWorldData         = ARVIPResolveRuntimeAddr(kARVIP_Offset_GWorldData);
+              ptrs.gWorldFunction     = ARVIPResolveRuntimeAddr(kARVIP_Offset_GWorldFunction);
+              ptrs.gNameData          = ARVIPResolveRuntimeAddr(kARVIP_Offset_GNameData);
+              ptrs.actorArrayDecryFun = ARVIPResolveRuntimeAddr(kARVIP_Offset_ActorArrayDecryFun);
+              return ptrs;
+          }
 
           static bool ARVIPSDKWorldToScreen(const ARVIPSDKVec3& world, CGPoint& outScreen) {
               CGSize screenSize = [UIScreen mainScreen].bounds.size;
@@ -2017,6 +2058,8 @@ jobs:
           static void ARVIPSDKCollectActors(std::vector<ARVIPSDKActor>& outActors, ARVIPSDKVec3& outLocalPos) {
               outActors.clear();
               outLocalPos = {0.0f, 0.0f, 0.0f};
+              ARVIPResolvedSDKPointers ptrs = ARVIPReadSDKPointers();
+              (void)ptrs;
           }
 
           static float ARVIPSDKDistanceMeters(const ARVIPSDKVec3& a, const ARVIPSDKVec3& b) {
