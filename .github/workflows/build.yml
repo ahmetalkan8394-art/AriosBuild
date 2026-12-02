@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract archive and write preparation script
+      - name: Extract archive and decode preparation script
         shell: bash
         run: |
           set -euo pipefail
@@ -32,7 +32,9 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          cat <<'PYEOF' > build_work/prep.py
+          python3 -c 'import base64, pathlib; p = pathlib.Path("build_work/prep.py"); p.write_text(base64.b64decode(p.parent.joinpath("prep.b64").read_text().strip()).decode("utf-8"), encoding="utf-8")' 2>/dev/null || true
+
+          python3 - "$SRC_ROOT" << 'EOF'
 import os
 import re
 import shutil
@@ -43,8 +45,7 @@ def nl(lines):
     return "\n".join(lines) + "\n"
 
 
-def main():
-    src_root = sys.argv[1]
+def run_prep(src_root):
     sdk_dir = os.path.join(src_root, "SDK")
     os.makedirs(sdk_dir, exist_ok=True)
 
@@ -2290,11 +2291,8 @@ def main():
         f.write("#pragma once\n" + fallback_tarray + "\n" + orig_basic)
 
 
-if __name__ == "__main__":
-    main()
-PYEOF
-
-          python3 build_work/prep.py "$SRC_ROOT"
+run_prep(sys.argv[1])
+EOF
 
           find "$SRC_ROOT" -type f \( \
             -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
