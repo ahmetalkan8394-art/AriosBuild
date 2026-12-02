@@ -33,10 +33,7 @@ jobs:
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
           python3 - "$SRC_ROOT" <<'PYEOF'
-import os
-import re
-import shutil
-import sys
+import os, re, shutil, sys
 
 def nl(lines):
     return "\n".join(lines) + "\n"
