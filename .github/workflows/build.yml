@@ -1,4 +1,4 @@
-name: Build AR IOS VIP Full Dylib
+name: Build AR iOS Dylib
 
 on:
   workflow_dispatch:
@@ -38,6 +38,20 @@ jobs:
           def nl(lines):
               return "\n".join(lines) + "\n"
 
+          def write_all_matching(root_dir, target_name, content):
+              written = False
+              for cur_root, _, files in os.walk(root_dir):
+                  for fname in files:
+                      if fname == target_name:
+                          out_p = os.path.join(cur_root, fname)
+                          with open(out_p, "w", encoding="utf-8") as f:
+                              f.write(content)
+                          written = True
+              if not written:
+                  out_p = os.path.join(root_dir, target_name)
+                  with open(out_p, "w", encoding="utf-8") as f:
+                      f.write(content)
+
           src_root = sys.argv[1]
           sdk_dir = os.path.join(src_root, "SDK")
           os.makedirs(sdk_dir, exist_ok=True)
@@ -45,7 +59,7 @@ jobs:
           for root, _, files in os.walk(src_root):
               for fname in files:
                   low = fname.lower()
-                  if low in ("ariosmenukey.mm", "ariosmenukey.h"):
+                  if low in ("ariosmenukey.mm", "ariosmenukey.h", "arvipgamebridge.mm", "arvipgamebridge.h"):
                       continue
                   if ("keypanel" in low or "key_panel" in low) and low.endswith((".mm", ".m", ".cpp", ".c")):
                       fpath = os.path.join(root, fname)
@@ -74,7 +88,8 @@ jobs:
           if "https://arios-vip.com/api/check_key.php?key=" not in existing_key_src:
               existing_key_src = (
                   "#import <Foundation/Foundation.h>\n"
-                  'static NSString * const kARVIPCheckKeyBaseURL = @"https://arios-vip.com/api/check_key.php?key=";\n'
+                  'static NSString * const kARVIPCheckKeyBaseURL = @"https://arios-vip.com/api/check_key.php?key=";
+'
                   + existing_key_src
               )
 
@@ -909,7 +924,6 @@ jobs:
               "    if (gWorldFnAddr > 0x100000000ULL) {",
               "        typedef uintptr_t (*ARVIPGetWorldFn)(void);",
               "        ARVIPGetWorldFn fn = (ARVIPGetWorldFn)gWorldFnAddr;",
-              "        __try_or_safe:;",
               "        return fn();",
               "    }",
               "    return 0;",
@@ -1008,17 +1022,26 @@ jobs:
               "@property (nonatomic, strong, nullable) UIButton *toggleButton;",
               "@property (nonatomic, assign) BOOL panelVisible;",
               "@property (nonatomic, strong, nullable) UIViewController *activePanelVC;",
-              "+ (instancetype)shared; - (void)installFloatingButtonIfNeeded; - (void)togglePanel; - (void)closePanelWithGlassBreak;",
+              "+ (instancetype)shared;",
+              "- (void)installFloatingButtonIfNeeded;",
+              "- (void)togglePanel;",
+              "- (void)openAppropriatePanel;",
+              "- (void)openModMenu;",
+              "- (void)closePanelWithGlassBreak;",
               "@end",
               "@interface ARVIPKeyEntryViewController : UIViewController",
               "@property (nonatomic, copy, nullable) void (^onAuthenticated)(void);",
               "@property (nonatomic, copy, nullable) void (^onRequestClose)(void);",
-              "@property (nonatomic, strong) UITextField *keyField; @property (nonatomic, strong) UILabel *statusLabel;",
+              "@property (nonatomic, strong) UITextField *keyField;",
+              "@property (nonatomic, strong) UILabel *statusLabel;",
               "@end",
               "@interface ARVIPVIPModMenuViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>",
-              "@property (nonatomic, copy, nullable) void (^onRequestClose)(void); @property (nonatomic, assign) ARVIPMainTab currentTab;",
-              "@property (nonatomic, strong) UIView *panelBox; @property (nonatomic, strong) UITableView *table;",
-              "@property (nonatomic, strong) NSMutableArray<UIButton *> *navButtons; @property (nonatomic, strong) NSMutableArray<ARVIPVectorIconView *> *navIcons;",
+              "@property (nonatomic, copy, nullable) void (^onRequestClose)(void);",
+              "@property (nonatomic, assign) ARVIPMainTab currentTab;",
+              "@property (nonatomic, strong) UIView *panelBox;",
+              "@property (nonatomic, strong) UITableView *table;",
+              "@property (nonatomic, strong) NSMutableArray<UIButton *> *navButtons;",
+              "@property (nonatomic, strong) NSMutableArray<ARVIPVectorIconView *> *navIcons;",
               "@end",
               "@implementation ARVIPKeyEntryViewController",
               "- (BOOL)isPad { return [[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad; }",
@@ -1273,7 +1296,14 @@ jobs:
               "- (void)onSwitch:(UISwitch *)sw { if (sw.accessibilityIdentifier.length > 0) { [[ARVIPMenuStore shared] setValue:@(sw.isOn) forKey:sw.accessibilityIdentifier]; [self reloadNavAndTable]; } }",
               "@end",
               "@implementation ARVIPFloatAndPanelHost",
-              "+ (instancetype)shared { static ARVIPFloatAndPanelHost *inst; static dispatch_once_t onceToken; dispatch_once(&onceToken, ^{ inst = [[ARVIPFloatAndPanelHost alloc] init]; }); return inst; }",
+              "+ (instancetype)shared {",
+              "    static ARVIPFloatAndPanelHost *inst;",
+              "    static dispatch_once_t onceToken;",
+              "    dispatch_once(&onceToken, ^{",
+              "        inst = [[ARVIPFloatAndPanelHost alloc] init];",
+              "    });",
+              "    return inst;",
+              "}",
               "- (UIWindow *)mainAppWindow {",
               "    if (@available(iOS 13.0, *)) {",
               "        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {",
@@ -1287,55 +1317,96 @@ jobs:
               "    return [UIApplication sharedApplication].keyWindow;",
               "}",
               "- (void)installFloatingButtonIfNeeded {",
-              "    UIWindow *win = [self mainAppWindow]; if (!win) return;",
+              "    UIWindow *win = [self mainAppWindow];",
+              "    if (!win) return;",
               "    if (!self.toggleButton) {",
-              "        BOOL pad = [[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad; CGFloat sz = pad ? 54.0f : 42.0f;",
+              "        BOOL pad = [[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad;",
+              "        CGFloat sz = pad ? 54.0f : 42.0f;",
               "        self.toggleButton = [UIButton buttonWithType:UIButtonTypeSystem];",
               "        self.toggleButton.frame = CGRectMake(14.0f, pad ? 120.0f : 86.0f, sz, sz);",
               "        self.toggleButton.backgroundColor = [UIColor colorWithRed:0.38 green:0.24 blue:0.90 alpha:0.92f];",
-              "        self.toggleButton.layer.cornerRadius = sz * 0.5f; self.toggleButton.layer.borderWidth = 1.2f;",
+              "        self.toggleButton.layer.cornerRadius = sz * 0.5f;",
+              "        self.toggleButton.layer.borderWidth = 1.2f;",
               "        self.toggleButton.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55f].CGColor;",
-              '        [self.toggleButton setTitle:@"AR" forState:UIControlStateNormal]; [self.toggleButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];',
+              '        [self.toggleButton setTitle:@"AR" forState:UIControlStateNormal];',
+              "        [self.toggleButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];",
               "        self.toggleButton.titleLabel.font = [UIFont boldSystemFontOfSize:(pad ? 16.0f : 13.0f)];",
               "        [self.toggleButton addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];",
               "        [self.toggleButton addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPan:)]];",
               "    }",
-              "    if (self.toggleButton.superview != win) { [win addSubview:self.toggleButton]; [win bringSubviewToFront:self.toggleButton]; }",
+              "    if (self.toggleButton.superview != win) {",
+              "        [win addSubview:self.toggleButton];",
+              "        [win bringSubviewToFront:self.toggleButton];",
+              "    }",
               "}",
               "- (void)onPan:(UIPanGestureRecognizer *)pan {",
-              "    UIView *sv = self.toggleButton.superview; if (!sv) return;",
-              "    CGPoint pt = [pan translationInView:sv], c = self.toggleButton.center;",
-              "    c.x = MAX(32.0f, MIN(sv.bounds.size.width - 32.0f, c.x + pt.x)); c.y = MAX(32.0f, MIN(sv.bounds.size.height - 32.0f, c.y + pt.y));",
-              "    self.toggleButton.center = c; [pan setTranslation:CGPointZero inView:sv];",
+              "    UIView *sv = self.toggleButton.superview;",
+              "    if (!sv) return;",
+              "    CGPoint pt = [pan translationInView:sv];",
+              "    CGPoint c = self.toggleButton.center;",
+              "    c.x = MAX(32.0f, MIN(sv.bounds.size.width - 32.0f, c.x + pt.x));",
+              "    c.y = MAX(32.0f, MIN(sv.bounds.size.height - 32.0f, c.y + pt.y));",
+              "    self.toggleButton.center = c;",
+              "    [pan setTranslation:CGPointZero inView:sv];",
               "}",
-              "- (void)togglePanel { if (self.panelVisible) { [self closePanelWithGlassBreak]; return; } [self openAppropriatePanel]; }",
+              "- (void)togglePanel {",
+              "    if (self.panelVisible) {",
+              "        [self closePanelWithGlassBreak];",
+              "        return;",
+              "    }",
+              "    [self openAppropriatePanel];",
+              "}",
               "- (void)openAppropriatePanel {",
-              "    UIWindow *win = [self mainAppWindow]; if (!win) return;",
-              "    [self.activePanelVC.view removeFromSuperview]; self.activePanelVC = nil;",
-              "    __weak typeof(self) weakSelf = self;",
+              "    UIWindow *win = [self mainAppWindow];",
+              "    if (!win) return;",
+              "    [self.activePanelVC.view removeFromSuperview];",
+              "    self.activePanelVC = nil;",
               "    if (![ARVIPMenuStore shared].isKeyAuthenticated) {",
               "        ARVIPKeyEntryViewController *keyVC = [[ARVIPKeyEntryViewController alloc] init];",
-              "        keyVC.onRequestClose = ^{ [weakSelf closePanelWithGlassBreak]; };",
-              "        keyVC.onAuthenticated = ^{ [weakSelf openModMenu]; };",
+              "        __weak typeof(self) weakSelf = self;",
+              "        keyVC.onRequestClose = ^{",
+              "            __strong typeof(weakSelf) strongSelf = weakSelf;",
+              "            if (strongSelf) [strongSelf closePanelWithGlassBreak];",
+              "        };",
+              "        keyVC.onAuthenticated = ^{",
+              "            __strong typeof(weakSelf) strongSelf = weakSelf;",
+              "            if (strongSelf) [strongSelf openModMenu];",
+              "        };",
               "        self.activePanelVC = keyVC;",
-              "    } else { [self openModMenu]; return; }",
-              '    self.panelVisible = YES; [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
-              "    self.activePanelVC.view.frame = win.bounds; [win addSubview:self.activePanelVC.view]; [win bringSubviewToFront:self.toggleButton];",
-              "    [[ARVIPESPOverlayView sharedOverlay] triggerGlassEffectGathering:YES];",
+              "        self.panelVisible = YES;",
+              '        [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
+              "        self.activePanelVC.view.frame = win.bounds;",
+              "        [win addSubview:self.activePanelVC.view];",
+              "        [win bringSubviewToFront:self.toggleButton];",
+              "        [[ARVIPESPOverlayView sharedOverlay] triggerGlassEffectGathering:YES];",
+              "    } else {",
+              "        [self openModMenu];",
+              "    }",
               "}",
               "- (void)openModMenu {",
-              "    UIWindow *win = [self mainAppWindow]; if (!win) return;",
+              "    UIWindow *win = [self mainAppWindow];",
+              "    if (!win) return;",
               "    [self.activePanelVC.view removeFromSuperview];",
-              "    __weak typeof(self) weakSelf = self;",
               "    ARVIPVIPModMenuViewController *menuVC = [[ARVIPVIPModMenuViewController alloc] init];",
-              "    menuVC.onRequestClose = ^{ [weakSelf closePanelWithGlassBreak]; };",
-              '    self.activePanelVC = menuVC; self.panelVisible = YES; [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
-              "    self.activePanelVC.view.frame = win.bounds; [win addSubview:self.activePanelVC.view]; [win bringSubviewToFront:self.toggleButton];",
+              "    __weak typeof(self) weakSelf = self;",
+              "    menuVC.onRequestClose = ^{",
+              "        __strong typeof(weakSelf) strongSelf = weakSelf;",
+              "        if (strongSelf) [strongSelf closePanelWithGlassBreak];",
+              "    };",
+              "    self.activePanelVC = menuVC;",
+              "    self.panelVisible = YES;",
+              '    [self.toggleButton setTitle:@"X" forState:UIControlStateNormal];',
+              "    self.activePanelVC.view.frame = win.bounds;",
+              "    [win addSubview:self.activePanelVC.view];",
+              "    [win bringSubviewToFront:self.toggleButton];",
               "    [[ARVIPESPOverlayView sharedOverlay] triggerGlassEffectGathering:YES];",
               "}",
               "- (void)closePanelWithGlassBreak {",
               "    [[ARVIPESPOverlayView sharedOverlay] triggerGlassEffectGathering:NO];",
-              '    [self.activePanelVC.view removeFromSuperview]; self.activePanelVC = nil; self.panelVisible = NO; [self.toggleButton setTitle:@"AR" forState:UIControlStateNormal];',
+              "    [self.activePanelVC.view removeFromSuperview];",
+              "    self.activePanelVC = nil;",
+              "    self.panelVisible = NO;",
+              '    [self.toggleButton setTitle:@"AR" forState:UIControlStateNormal];',
               "}",
               "@end",
               "__attribute__((constructor)) static void ARVIPBridgeInit(void) {",
@@ -1493,19 +1564,15 @@ jobs:
               "}",
           ])
 
-          for fname, content in [
-              ("ARVIPMenuStore.h", store_h),
-              ("ARVIPMenuStore.mm", store_mm),
-              ("ARVIPVectorIconView.h", icon_h),
-              ("ARVIPVectorIconView.mm", icon_mm),
-              ("ARVIPESPOverlay.h", esp_h),
-              ("ARVIPESPOverlay.mm", esp_mm),
-              ("ARVIPGameBridge.h", bridge_h),
-              ("ARVIPGameBridge.mm", bridge_mm),
-              ("GameSDKESPAdapter.mm", adapter_mm),
-          ]:
-              with open(os.path.join(src_root, fname), "w", encoding="utf-8") as f:
-                  f.write(content)
+          write_all_matching(src_root, "ARVIPMenuStore.h", store_h)
+          write_all_matching(src_root, "ARVIPMenuStore.mm", store_mm)
+          write_all_matching(src_root, "ARVIPVectorIconView.h", icon_h)
+          write_all_matching(src_root, "ARVIPVectorIconView.mm", icon_mm)
+          write_all_matching(src_root, "ARVIPESPOverlay.h", esp_h)
+          write_all_matching(src_root, "ARVIPESPOverlay.mm", esp_mm)
+          write_all_matching(src_root, "ARVIPGameBridge.h", bridge_h)
+          write_all_matching(src_root, "ARVIPGameBridge.mm", bridge_mm)
+          write_all_matching(src_root, "GameSDKESPAdapter.mm", adapter_mm)
 
           header_index = {}
           for root, _, files in os.walk(src_root):
@@ -1650,13 +1717,13 @@ jobs:
             -framework MetalKit \
             -framework QuartzCore \
             -framework CoreGraphics \
-            -o out_dylib/AR_IOS_VIP_4.7.dylib < "$OBJ_LIST"
+            -o out_dylib/AR.dylib < "$OBJ_LIST"
 
-          ls -lh out_dylib/AR_IOS_VIP_4.7.dylib
+          ls -lh out_dylib/AR.dylib
 
       - name: Upload built .dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AR_IOS_VIP_4.7_dylib
-          path: out_dylib/AR_IOS_VIP_4.7.dylib
+          name: AR_dylib
+          path: out_dylib/AR.dylib
           if-no-files-found: error
