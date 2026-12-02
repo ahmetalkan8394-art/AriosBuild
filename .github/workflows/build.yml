@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP, generate full VIP UI + ESP + Key/Glass modules, and resolve SDK headers
+      - name: Extract ZIP, generate full VIP UI + ESP + Bridge + SDK Adapter + Key/Glass modules, and resolve SDK headers
         shell: bash
         run: |
           set -euo pipefail
@@ -183,10 +183,11 @@ jobs:
                   _antiCheatGuard = YES;
                   _antiBanSafeMode = YES;
                   _skinCounters = [@{
-                      @"Suit": @1, @"Face": @1, @"Bag": @0, @"Helmet": @1, @"Emote": @1, @"Parachute": @1,
+                      @"Suit": @1, @"Face": @1, @"Bag": @1, @"Helmet": @0, @"Emote": @1, @"Parachute": @1,
                       @"M416": @1, @"AKM": @1, @"SCAR-L": @1, @"M762": @1, @"GROZA": @1, @"AUG": @1,
                       @"M16A4": @1, @"ACE32": @1, @"Kar98-k": @1, @"M24": @1, @"AWM": @1,
-                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1
+                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1,
+                      @"Mirado": @1, @"Buggy": @1, @"MiniBus": @1, @"PG-117": @1
                   } mutableCopy];
                   _skinToggles = [NSMutableDictionary dictionary];
               }
@@ -358,7 +359,6 @@ jobs:
               });
           }
 
-          // Gorunurse yesil, degilse kirmizi
           - (UIColor *)colorForVisible:(BOOL)visible {
               if (visible) {
                   return [UIColor colorWithRed:0.15 green:0.88 blue:0.45 alpha:0.96];
@@ -533,10 +533,264 @@ jobs:
           @end
           """
 
+          bridge_h = r"""#import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+
+          #ifdef __cplusplus
+          #include <vector>
+          extern "C" {
+          #endif
+
+          typedef struct {
+              const char *name;
+              const char *weaponName;
+              float distance;
+              float health;
+              int isBot;
+              int isKnocked;
+              int isVisible;
+              float headX;
+              float headY;
+              float footX;
+              float footY;
+              const float *bonePairsXY;
+              int bonePairCount;
+          } ARVIPRawPlayerSample;
+
+          void ARVIPPushPlayerSnapshot(const ARVIPRawPlayerSample *players, int playerCount);
+          void ARVIPPollGameSDKPlayers(void) __attribute__((weak));
+
+          #ifdef __cplusplus
+          }
+          void FeedPlayersToOverlay(const std::vector<ARVIPRawPlayerSample>& list);
+          #endif
+          """
+
+          bridge_mm = r"""#import "ARVIPGameBridge.h"
+          #import "ARVIPESPOverlay.h"
+          #import "ARVIPMenuStore.h"
+
+          void ARVIPPushPlayerSnapshot(const ARVIPRawPlayerSample *players, int playerCount) {
+              NSMutableArray<ARVIPESPTarget *> *out = [NSMutableArray array];
+              NSMutableArray<NSDictionary<NSString *, NSString *> *> *roster = [NSMutableArray array];
+
+              if (players != NULL && playerCount > 0) {
+                  for (int i = 0; i < playerCount; i++) {
+                      const ARVIPRawPlayerSample *src = &players[i];
+                      ARVIPESPTarget *t = [[ARVIPESPTarget alloc] init];
+
+                      NSString *rawName = src->name ? [NSString stringWithUTF8String:src->name] : @"Player";
+                      if (src->isBot) {
+                          t.name = [NSString stringWithFormat:@"BOT %@", rawName];
+                      } else {
+                          t.name = rawName;
+                      }
+                      t.weaponName = src->weaponName ? [NSString stringWithUTF8String:src->weaponName] : @"";
+                      t.distance = src->distance;
+                      t.health = src->health;
+                      t.isBot = (src->isBot != 0);
+                      t.isKnocked = (src->isKnocked != 0);
+                      t.isVisible = (src->isVisible != 0);
+                      t.headPoint = CGPointMake(src->headX, src->headY);
+                      t.footPoint = CGPointMake(src->footX, src->footY);
+
+                      if (src->bonePairsXY != NULL && src->bonePairCount > 0) {
+                          NSMutableArray<NSValue *> *bones = [NSMutableArray arrayWithCapacity:(NSUInteger)(src->bonePairCount * 2)];
+                          for (int b = 0; b < src->bonePairCount; b++) {
+                              int baseIdx = b * 4;
+                              CGPoint p1 = CGPointMake(src->bonePairsXY[baseIdx + 0], src->bonePairsXY[baseIdx + 1]);
+                              CGPoint p2 = CGPointMake(src->bonePairsXY[baseIdx + 2], src->bonePairsXY[baseIdx + 3]);
+                              [bones addObject:[NSValue valueWithCGPoint:p1]];
+                              [bones addObject:[NSValue valueWithCGPoint:p2]];
+                          }
+                          t.bonePoints = bones;
+                      }
+
+                      [out addObject:t];
+                      [roster addObject:@{
+                          @"name": rawName ?: @"Player",
+                          @"id": [NSString stringWithFormat:@"%d", i + 1001],
+                          @"friend": @"0",
+                          @"copy": @"Copy"
+                      }];
+                  }
+              }
+
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  ARVIPMenuStore *st = [ARVIPMenuStore shared];
+                  st.inGamePlayers = roster;
+                  [[ARVIPESPOverlayView sharedOverlay] attachToKeyWindowIfNeeded];
+                  [[ARVIPESPOverlayView sharedOverlay] updateTargets:out];
+              });
+          }
+
+          void FeedPlayersToOverlay(const std::vector<ARVIPRawPlayerSample>& list) {
+              if (list.empty()) {
+                  ARVIPPushPlayerSnapshot(nullptr, 0);
+                  return;
+              }
+              ARVIPPushPlayerSnapshot(list.data(), static_cast<int>(list.size()));
+          }
+
+          __attribute__((constructor))
+          static void ARVIPBridgeInit(void) {
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  [[ARVIPESPOverlayView sharedOverlay] attachToKeyWindowIfNeeded];
+                  if (ARVIPPollGameSDKPlayers != NULL) {
+                      ARVIPPollGameSDKPlayers();
+                  }
+              });
+          }
+          """
+
+          adapter_mm = r"""#import "ARVIPGameBridge.h"
+          #import "ARVIPMenuStore.h"
+          #import <UIKit/UIKit.h>
+          #include <string>
+          #include <vector>
+          #include <cmath>
+
+          struct ARVIPSDKVec3 {
+              float x, y, z;
+          };
+
+          struct ARVIPSDKActor {
+              bool isValid;
+              bool isDead;
+              bool isBot;
+              bool isKnocked;
+              float health;
+              std::string name;
+              std::string weapon;
+              ARVIPSDKVec3 worldPos;
+              ARVIPSDKVec3 headWorldPos;
+              ARVIPSDKVec3 footWorldPos;
+              std::vector<ARVIPSDKVec3> boneWorldSegments;
+          };
+
+          static bool ARVIPSDKWorldToScreen(const ARVIPSDKVec3& world, CGPoint& outScreen) {
+              CGSize screenSize = [UIScreen mainScreen].bounds.size;
+              float w = 1.0f;
+              if (w <= 0.001f) return false;
+              float nx = world.x / w;
+              float ny = world.y / w;
+              if (std::fabs(nx) > 1.2f || std::fabs(ny) > 1.2f) return false;
+              outScreen.x = (nx * 0.5f + 0.5f) * screenSize.width;
+              outScreen.y = (0.5f - ny * 0.5f) * screenSize.height;
+              return true;
+          }
+
+          static bool ARVIPSDKIsActorVisible(const ARVIPSDKActor& actor) {
+              return actor.isValid && !actor.isDead;
+          }
+
+          static void ARVIPSDKCollectActors(std::vector<ARVIPSDKActor>& outActors, ARVIPSDKVec3& outLocalPos) {
+              outActors.clear();
+              outLocalPos = {0.0f, 0.0f, 0.0f};
+          }
+
+          static float ARVIPSDKDistanceMeters(const ARVIPSDKVec3& a, const ARVIPSDKVec3& b) {
+              float dx = a.x - b.x;
+              float dy = a.y - b.y;
+              float dz = a.z - b.z;
+              return std::sqrt(dx * dx + dy * dy + dz * dz) / 100.0f;
+          }
+
+          extern "C" void ARVIPSyncSDKPlayersOnce(void) {
+              ARVIPMenuStore *store = [ARVIPMenuStore shared];
+
+              std::vector<ARVIPSDKActor> actors;
+              ARVIPSDKVec3 localPos{};
+              ARVIPSDKCollectActors(actors, localPos);
+
+              std::vector<std::string> names;
+              std::vector<std::string> weapons;
+              std::vector<std::vector<float>> boneScreenPairs;
+              std::vector<ARVIPRawPlayerSample> samples;
+
+              names.reserve(actors.size());
+              weapons.reserve(actors.size());
+              boneScreenPairs.reserve(actors.size());
+              samples.reserve(actors.size());
+
+              for (const auto& act : actors) {
+                  if (!act.isValid || act.isDead || act.health <= 0.0f) continue;
+                  if (store.skipAIBotsESP && act.isBot) continue;
+                  if (store.ignoreKnocked && act.isKnocked) continue;
+
+                  float distM = ARVIPSDKDistanceMeters(localPos, act.worldPos);
+                  if (store.distanceLimit > 1.0f && distM > store.distanceLimit) continue;
+
+                  CGPoint headPt{}, footPt{};
+                  if (!ARVIPSDKWorldToScreen(act.headWorldPos, headPt) || !ARVIPSDKWorldToScreen(act.footWorldPos, footPt)) {
+                      continue;
+                  }
+
+                  std::vector<float> flatBones;
+                  if (store.skeletonESP && act.boneWorldSegments.size() >= 2) {
+                      size_t pairs = act.boneWorldSegments.size() / 2;
+                      flatBones.reserve(pairs * 4);
+                      for (size_t i = 0; i + 1 < act.boneWorldSegments.size(); i += 2) {
+                          CGPoint p1{}, p2{};
+                          if (ARVIPSDKWorldToScreen(act.boneWorldSegments[i], p1) &&
+                              ARVIPSDKWorldToScreen(act.boneWorldSegments[i + 1], p2)) {
+                              flatBones.push_back((float)p1.x);
+                              flatBones.push_back((float)p1.y);
+                              flatBones.push_back((float)p2.x);
+                              flatBones.push_back((float)p2.y);
+                          }
+                      }
+                  }
+
+                  bool visible = ARVIPSDKIsActorVisible(act);
+
+                  names.push_back(act.name.empty() ? "Player" : act.name);
+                  weapons.push_back(act.weapon);
+                  boneScreenPairs.push_back(std::move(flatBones));
+
+                  const auto& savedBones = boneScreenPairs.back();
+                  int pairCount = static_cast<int>(savedBones.size() / 4);
+
+                  ARVIPRawPlayerSample s{};
+                  s.name = names.back().c_str();
+                  s.weaponName = weapons.back().c_str();
+                  s.distance = distM;
+                  s.health = act.health;
+                  s.isBot = act.isBot ? 1 : 0;
+                  s.isKnocked = act.isKnocked ? 1 : 0;
+                  s.isVisible = visible ? 1 : 0;
+                  s.headX = (float)headPt.x;
+                  s.headY = (float)headPt.y;
+                  s.footX = (float)footPt.x;
+                  s.footY = (float)footPt.y;
+                  s.bonePairsXY = (pairCount > 0) ? savedBones.data() : nullptr;
+                  s.bonePairCount = pairCount;
+
+                  samples.push_back(s);
+              }
+
+              FeedPlayersToOverlay(samples);
+          }
+
+          extern "C" void ARVIPPollGameSDKPlayers(void) {
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 60.0)
+                                                                      repeats:YES
+                                                                        block:^(__unused NSTimer * _Nonnull t) {
+                          ARVIPSyncSDKPlayersOnce();
+                      }];
+                      [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+                  });
+              });
+          }
+          """
+
           ui_mm = r"""#import "ARVIPMenuStore.h"
           #import "ARVIPESPOverlay.h"
+          #import "ARVIPGameBridge.h"
           #import <QuartzCore/QuartzCore.h>
-          #import <mach/mach.h>
           #import <sys/sysctl.h>
 
           @interface ARVIPMenuController : UIViewController <UITableViewDataSource, UITableViewDelegate>
@@ -617,7 +871,7 @@ jobs:
                               @{@"label": @"Opacity", @"type": @"slider", @"value": @(st.menuOpacity), @"min": @0.3, @"max": @1.0, @"fmt": @"%.2f", @"key": @"menuOpacity"}
                           ]},
                           @{@"title": @"Theme Studio", @"icon": @"paintpalette.fill", @"rows": @[
-                              @{@"label": @"Theme Preset", @"type": @"segment", @"options": @[@"Indigo", @"Amber", @"Arctic"], @"index": @(st.themeIndex), @"key": @"themeIndex"}
+                              @{@"label": @"Theme Preset", @"type": @"segment", @"options": @[@"Indigo", @"Amber", @"Arctic", @"Emerald", @"Custom", @"Crimson"], @"index": @(st.themeIndex), @"key": @"themeIndex"}
                           ]}
                       ];
                   case ARVIPMainTabESP:
@@ -716,7 +970,9 @@ jobs:
                           ]},
                           @{@"title": @"Special & Sea", @"icon": @"ferry.fill", @"rows": @[
                               @{@"label": @"Mirado", @"type": @"counter", @"skinKey": @"Mirado"},
-                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"}
+                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"},
+                              @{@"label": @"MiniBus", @"type": @"counter", @"skinKey": @"MiniBus"},
+                              @{@"label": @"PG-117", @"type": @"counter", @"skinKey": @"PG-117"}
                           ]}
                       ];
                   case ARVIPMainTabAim:
@@ -1007,6 +1263,12 @@ jobs:
               f.write(esp_h)
           with open(os.path.join(src_root, "ARVIPESPOverlay.mm"), "w", encoding="utf-8") as f:
               f.write(esp_mm)
+          with open(os.path.join(src_root, "ARVIPGameBridge.h"), "w", encoding="utf-8") as f:
+              f.write(bridge_h)
+          with open(os.path.join(src_root, "ARVIPGameBridge.mm"), "w", encoding="utf-8") as f:
+              f.write(bridge_mm)
+          with open(os.path.join(src_root, "GameSDKESPAdapter.mm"), "w", encoding="utf-8") as f:
+              f.write(adapter_mm)
           with open(os.path.join(src_root, "ARVIPMenuUI.mm"), "w", encoding="utf-8") as f:
               f.write(ui_mm)
 
