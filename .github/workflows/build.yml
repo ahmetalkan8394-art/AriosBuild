@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP, prepare SDK headers, and count all files
+      - name: Extract ZIP, inject UI files, patch AriosMenuKey, and resolve headers
         shell: bash
         run: |
           set -euo pipefail
@@ -32,18 +32,6 @@ jobs:
           fi
           echo "SRC_ROOT=$SRC_ROOT" >> "$GITHUB_ENV"
 
-          find "$SRC_ROOT" -type f | LC_ALL=C sort > build_work/all_files.list
-          ALL_COUNT=$(wc -l < build_work/all_files.list | tr -d ' ')
-          echo "ZIP icindeki TOPLAM dosya sayisi (tum uzantilar): $ALL_COUNT"
-
-          find "$SRC_ROOT" -type f \( \
-            -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
-            -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
-          \) | LC_ALL=C sort > build_work/sources.list
-
-          SRC_COUNT=$(wc -l < build_work/sources.list | tr -d ' ')
-          echo "Derlenebilir kaynak dosya sayisi: $SRC_COUNT"
-
           python3 - "$SRC_ROOT" <<'PYEOF'
           import os
           import re
@@ -53,6 +41,536 @@ jobs:
           src_root = sys.argv[1]
           sdk_dir = os.path.join(src_root, "SDK")
           os.makedirs(sdk_dir, exist_ok=True)
+
+          store_h = r"""#import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+
+          NS_ASSUME_NONNULL_BEGIN
+
+          typedef NS_ENUM(NSInteger, ARVIPMainTab) {
+              ARVIPMainTabMain = 0,
+              ARVIPMainTabESP,
+              ARVIPMainTabMemory,
+              ARVIPMainTabSkins,
+              ARVIPMainTabAim,
+              ARVIPMainTabFriend,
+              ARVIPMainTabSettings
+          };
+
+          @interface ARVIPMenuStore : NSObject
+
+          + (instancetype)shared;
+
+          @property (nonatomic, assign) BOOL volumeShortcut;
+          @property (nonatomic, assign) BOOL threeFingerTwoTap;
+          @property (nonatomic, assign) NSInteger languageIndex;
+          @property (nonatomic, assign) float menuOpacity;
+          @property (nonatomic, assign) NSInteger themeIndex;
+
+          @property (nonatomic, assign) NSInteger espSubTab;
+          @property (nonatomic, assign) BOOL lineESP;
+          @property (nonatomic, assign) BOOL skeletonESP;
+          @property (nonatomic, assign) BOOL healthBarESP;
+          @property (nonatomic, assign) BOOL playerNameESP;
+          @property (nonatomic, assign) BOOL distanceESP;
+          @property (nonatomic, assign) BOOL alert360;
+          @property (nonatomic, assign) BOOL skipAIBotsESP;
+          @property (nonatomic, assign) BOOL lootESP;
+          @property (nonatomic, assign) BOOL weaponESP;
+          @property (nonatomic, assign) BOOL arTargetLine;
+          @property (nonatomic, assign) float lineThickness;
+          @property (nonatomic, assign) float skeletonThickness;
+
+          @property (nonatomic, assign) BOOL noRecoil;
+          @property (nonatomic, assign) BOOL headShoot;
+          @property (nonatomic, assign) BOOL godviewPeek;
+          @property (nonatomic, assign) BOOL instantHit;
+          @property (nonatomic, assign) float instantHitValue;
+          @property (nonatomic, assign) BOOL fastShoot;
+          @property (nonatomic, assign) float fastShootValue;
+          @property (nonatomic, assign) BOOL magicBullet;
+          @property (nonatomic, assign) float magicBulletValue;
+          @property (nonatomic, assign) BOOL xEffect;
+          @property (nonatomic, assign) float xEffectValue;
+          @property (nonatomic, assign) BOOL wideView;
+          @property (nonatomic, assign) float wideViewValue;
+          @property (nonatomic, assign) BOOL fixStack;
+          @property (nonatomic, assign) BOOL speedNock;
+          @property (nonatomic, assign) NSInteger crouchFlashMode;
+          @property (nonatomic, assign) float flashSpeed;
+          @property (nonatomic, assign) BOOL flashV3;
+          @property (nonatomic, assign) float flashV3Value;
+          @property (nonatomic, assign) BOOL fastParachute;
+          @property (nonatomic, assign) float fastParachuteValue;
+          @property (nonatomic, assign) BOOL rgbXEffect;
+          @property (nonatomic, assign) BOOL rgbCross;
+          @property (nonatomic, assign) BOOL headHitRGBOff;
+          @property (nonatomic, assign) BOOL bodyHitRGBOff;
+
+          @property (nonatomic, assign) NSInteger skinSubTab;
+          @property (nonatomic, assign) BOOL enableSkin;
+          @property (nonatomic, assign) BOOL deadBox;
+          @property (nonatomic, assign) BOOL killMessage;
+          @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *skinCounters;
+          @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *skinToggles;
+
+          @property (nonatomic, assign) BOOL bulletTrack;
+          @property (nonatomic, assign) BOOL aimBotVisual;
+          @property (nonatomic, assign) BOOL autoFire;
+          @property (nonatomic, assign) BOOL autoMagnet;
+          @property (nonatomic, assign) BOOL autoStand;
+          @property (nonatomic, assign) BOOL safeAimBot150m;
+          @property (nonatomic, assign) BOOL aimTargetLine;
+          @property (nonatomic, assign) float distanceLimit;
+          @property (nonatomic, assign) BOOL ignoreKnocked;
+          @property (nonatomic, assign) BOOL ignoreAIBotsAim;
+          @property (nonatomic, assign) BOOL visibilityCheck;
+
+          @property (nonatomic, copy) NSString *friendIDInput;
+          @property (nonatomic, copy) NSString *configProfileName;
+          @property (nonatomic, copy) NSString *newConfigName;
+          @property (nonatomic, assign) BOOL skipGust;
+
+          @end
+
+          NS_ASSUME_NONNULL_END
+          """
+
+          ui_mm = r"""#import "ARVIPMenuStore.h"
+          #import <QuartzCore/QuartzCore.h>
+          #import <sys/sysctl.h>
+
+          @implementation ARVIPMenuStore
+
+          + (instancetype)shared {
+              static ARVIPMenuStore *inst;
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  inst = [[ARVIPMenuStore alloc] init];
+              });
+              return inst;
+          }
+
+          - (instancetype)init {
+              if (self = [super init]) {
+                  _menuOpacity = 0.96f;
+                  _themeIndex = 0;
+                  _lineThickness = 0.8f;
+                  _skeletonThickness = 0.8f;
+                  _instantHitValue = 200000.0f;
+                  _fastShootValue = 0.0400f;
+                  _magicBulletValue = 5.2f;
+                  _xEffectValue = 1.0f;
+                  _wideViewValue = 120.0f;
+                  _flashSpeed = 5.0f;
+                  _flashV3Value = 1.0f;
+                  _fastParachuteValue = 8500.0f;
+                  _distanceLimit = 150.0f;
+                  _configProfileName = @"Default";
+                  _friendIDInput = @"";
+                  _newConfigName = @"";
+                  _skinCounters = [@{
+                      @"Suit": @1, @"Face": @1, @"Bag": @0, @"Helmet": @1, @"Emote": @1, @"Parachute": @1,
+                      @"M416": @1, @"AKM": @1, @"SCAR-L": @1, @"M762": @1, @"GROZA": @1, @"AUG": @1,
+                      @"M16A4": @1, @"ACE32": @1, @"Kar98-k": @1, @"M24": @1, @"AWM": @1,
+                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1
+                  } mutableCopy];
+                  _skinToggles = [NSMutableDictionary dictionary];
+              }
+              return self;
+          }
+
+          @end
+
+          @interface ARVIPMenuController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+          @property (nonatomic, assign) ARVIPMainTab currentTab;
+          @property (nonatomic, strong) UIView *panelView;
+          @property (nonatomic, strong) UITableView *contentTable;
+          @property (nonatomic, strong) NSMutableArray<UIButton *> *tabButtons;
+          @end
+
+          @implementation ARVIPMenuController
+
+          - (NSArray<NSString *> *)tabTitles {
+              return @[@"Main", @"ESP", @"Memory", @"Skins", @"Aim", @"Friend", @"Settings"];
+          }
+
+          - (NSArray<NSString *> *)tabSystemIcons {
+              return @[
+                  @"house.fill",
+                  @"eye.fill",
+                  @"memorychip.fill",
+                  @"tshirt.fill",
+                  @"scope",
+                  @"person.2.fill",
+                  @"gearshape.fill"
+              ];
+          }
+
+          - (NSArray<NSDictionary *> *)sectionsForCurrentTab {
+              ARVIPMenuStore *st = [ARVIPMenuStore shared];
+              switch (self.currentTab) {
+                  case ARVIPMainTabMain:
+                      return @[
+                          @{@"title": @"Menu Controls", @"icon": @"slider.horizontal.3", @"rows": @[
+                              @{@"label": @"Volume Shortcut", @"type": @"switch", @"value": @(st.volumeShortcut), @"key": @"volumeShortcut"},
+                              @{@"label": @"3-Finger 2-Tap", @"type": @"switch", @"value": @(st.threeFingerTwoTap), @"key": @"threeFingerTwoTap"},
+                              @{@"label": @"Language (English / 中文)", @"type": @"segment", @"options": @[@"English", @"中文"], @"index": @(st.languageIndex), @"key": @"languageIndex"},
+                              @{@"label": @"Opacity", @"type": @"slider", @"value": @(st.menuOpacity), @"min": @0.3, @"max": @1.0, @"fmt": @"%.2f", @"key": @"menuOpacity"}
+                          ]},
+                          @{@"title": @"Theme Studio", @"icon": @"paintpalette.fill", @"rows": @[
+                              @{@"label": @"Theme Preset", @"type": @"segment", @"options": @[@"Indigo", @"Amber", @"Arctic"], @"index": @(st.themeIndex), @"key": @"themeIndex"}
+                          ]}
+                      ];
+                  case ARVIPMainTabESP:
+                      return @[
+                          @{@"title": @"Player Overlay", @"icon": @"person.crop.rectangle", @"rows": @[
+                              @{@"label": @"Line ESP", @"type": @"switch", @"value": @(st.lineESP), @"key": @"lineESP"},
+                              @{@"label": @"Skeleton", @"type": @"switch", @"value": @(st.skeletonESP), @"key": @"skeletonESP"},
+                              @{@"label": @"Health Bar", @"type": @"switch", @"value": @(st.healthBarESP), @"key": @"healthBarESP"},
+                              @{@"label": @"Player Name", @"type": @"switch", @"value": @(st.playerNameESP), @"key": @"playerNameESP"},
+                              @{@"label": @"Distance", @"type": @"switch", @"value": @(st.distanceESP), @"key": @"distanceESP"},
+                              @{@"label": @"360 Alert", @"type": @"switch", @"value": @(st.alert360), @"key": @"alert360"}
+                          ]},
+                          @{@"title": @"World & Radar", @"icon": @"globe.americas.fill", @"rows": @[
+                              @{@"label": @"Skip AI/Bots", @"type": @"switch", @"value": @(st.skipAIBotsESP), @"key": @"skipAIBotsESP"},
+                              @{@"label": @"Loot ESP", @"type": @"switch", @"value": @(st.lootESP), @"key": @"lootESP"},
+                              @{@"label": @"Weapon ESP", @"type": @"switch", @"value": @(st.weaponESP), @"key": @"weaponESP"},
+                              @{@"label": @"AR Target Line", @"type": @"switch", @"value": @(st.arTargetLine), @"key": @"arTargetLine"}
+                          ]},
+                          @{@"title": @"Stroke Thickness", @"icon": @"lineweight", @"rows": @[
+                              @{@"label": @"Line Thickness", @"type": @"slider", @"value": @(st.lineThickness), @"min": @0.2, @"max": @4.0, @"fmt": @"%.1f px", @"key": @"lineThickness"},
+                              @{@"label": @"Skeleton Thickness", @"type": @"slider", @"value": @(st.skeletonThickness), @"min": @0.2, @"max": @4.0, @"fmt": @"%.1f px", @"key": @"skeletonThickness"}
+                          ]}
+                      ];
+                  case ARVIPMainTabMemory:
+                      return @[
+                          @{@"title": @"Weapon & Camera", @"icon": @"flame.fill", @"rows": @[
+                              @{@"label": @"No Recoil", @"type": @"switch", @"value": @(st.noRecoil), @"key": @"noRecoil"},
+                              @{@"label": @"HeadShoot", @"type": @"switch", @"value": @(st.headShoot), @"key": @"headShoot"},
+                              @{@"label": @"Godview Peek", @"type": @"switch", @"value": @(st.godviewPeek), @"key": @"godviewPeek"},
+                              @{@"label": @"Instant Hit", @"type": @"switch", @"value": @(st.instantHit), @"key": @"instantHit"},
+                              @{@"label": @"Instant Hit Value", @"type": @"slider", @"value": @(st.instantHitValue), @"min": @1000, @"max": @500000, @"fmt": @"%.0f", @"key": @"instantHitValue"},
+                              @{@"label": @"Fast Shoot", @"type": @"switch", @"value": @(st.fastShoot), @"key": @"fastShoot"},
+                              @{@"label": @"Fast Shoot Interval", @"type": @"slider", @"value": @(st.fastShootValue), @"min": @0.01, @"max": @0.20, @"fmt": @"%.4f", @"key": @"fastShootValue"},
+                              @{@"label": @"Magic Bullet", @"type": @"switch", @"value": @(st.magicBullet), @"key": @"magicBullet"},
+                              @{@"label": @"Magic Bullet Radius", @"type": @"slider", @"value": @(st.magicBulletValue), @"min": @1.0, @"max": @25.0, @"fmt": @"%.1f", @"key": @"magicBulletValue"},
+                              @{@"label": @"X-Effect", @"type": @"switch", @"value": @(st.xEffect), @"key": @"xEffect"},
+                              @{@"label": @"X-Effect Scale", @"type": @"slider", @"value": @(st.xEffectValue), @"min": @0.5, @"max": @5.0, @"fmt": @"%.1f", @"key": @"xEffectValue"},
+                              @{@"label": @"Wide View", @"type": @"switch", @"value": @(st.wideView), @"key": @"wideView"},
+                              @{@"label": @"Wide View FOV", @"type": @"slider", @"value": @(st.wideViewValue), @"min": @60, @"max": @160, @"fmt": @"%.0f", @"key": @"wideViewValue"}
+                          ]},
+                          @{@"title": @"Movement", @"icon": @"figure.run", @"rows": @[
+                              @{@"label": @"Fix Stack", @"type": @"switch", @"value": @(st.fixStack), @"key": @"fixStack"},
+                              @{@"label": @"Speed Nock", @"type": @"switch", @"value": @(st.speedNock), @"key": @"speedNock"},
+                              @{@"label": @"Crouch Flash", @"type": @"segment", @"options": @[@"OFF", @"Crouch", @"Always"], @"index": @(st.crouchFlashMode), @"key": @"crouchFlashMode"},
+                              @{@"label": @"Flash Speed", @"type": @"slider", @"value": @(st.flashSpeed), @"min": @1.0, @"max": @10.0, @"fmt": @"%.1f", @"key": @"flashSpeed"},
+                              @{@"label": @"Flash v3", @"type": @"switch", @"value": @(st.flashV3), @"key": @"flashV3"},
+                              @{@"label": @"Fast parachute", @"type": @"switch", @"value": @(st.fastParachute), @"key": @"fastParachute"},
+                              @{@"label": @"Parachute Speed", @"type": @"slider", @"value": @(st.fastParachuteValue), @"min": @1000, @"max": @15000, @"fmt": @"%.0f", @"key": @"fastParachuteValue"}
+                          ]},
+                          @{@"title": @"Hit Effect Colors", @"icon": @"sparkles", @"rows": @[
+                              @{@"label": @"RGB XEffect", @"type": @"switch", @"value": @(st.rgbXEffect), @"key": @"rgbXEffect"},
+                              @{@"label": @"RGB Cross", @"type": @"switch", @"value": @(st.rgbCross), @"key": @"rgbCross"},
+                              @{@"label": @"Head Hit (RGB OFF)", @"type": @"switch", @"value": @(st.headHitRGBOff), @"key": @"headHitRGBOff"},
+                              @{@"label": @"Body Hit (RGB OFF)", @"type": @"switch", @"value": @(st.bodyHitRGBOff), @"key": @"bodyHitRGBOff"}
+                          ]}
+                      ];
+                  case ARVIPMainTabSkins:
+                      return @[
+                          @{@"title": @"Skin Engine", @"icon": @"wand.and.stars", @"rows": @[
+                              @{@"label": @"Enable Skin", @"type": @"switch", @"value": @(st.enableSkin), @"key": @"enableSkin"},
+                              @{@"label": @"DeadBox", @"type": @"switch", @"value": @(st.deadBox), @"key": @"deadBox"},
+                              @{@"label": @"Kill Message", @"type": @"switch", @"value": @(st.killMessage), @"key": @"killMessage"}
+                          ]},
+                          @{@"title": @"Player - Outfit & Gear", @"icon": @"tshirt.fill", @"rows": @[
+                              @{@"label": @"Suit", @"type": @"counter", @"skinKey": @"Suit"},
+                              @{@"label": @"Face", @"type": @"counter", @"skinKey": @"Face"},
+                              @{@"label": @"Bag", @"type": @"counter", @"skinKey": @"Bag"}
+                          ]},
+                          @{@"title": @"Player - Accessories", @"icon": @"star.fill", @"rows": @[
+                              @{@"label": @"Helmet", @"type": @"counter", @"skinKey": @"Helmet"},
+                              @{@"label": @"Emote", @"type": @"counter", @"skinKey": @"Emote"},
+                              @{@"label": @"Parachute", @"type": @"counter", @"skinKey": @"Parachute"}
+                          ]},
+                          @{@"title": @"Weapons - Assault Rifles", @"icon": @"bolt.fill", @"rows": @[
+                              @{@"label": @"M416", @"type": @"counter", @"skinKey": @"M416"},
+                              @{@"label": @"AKM", @"type": @"counter", @"skinKey": @"AKM"},
+                              @{@"label": @"SCAR-L", @"type": @"counter", @"skinKey": @"SCAR-L"},
+                              @{@"label": @"M762", @"type": @"counter", @"skinKey": @"M762"},
+                              @{@"label": @"GROZA", @"type": @"counter", @"skinKey": @"GROZA"},
+                              @{@"label": @"AUG", @"type": @"counter", @"skinKey": @"AUG"},
+                              @{@"label": @"M16A4", @"type": @"counter", @"skinKey": @"M16A4"},
+                              @{@"label": @"ACE32", @"type": @"counter", @"skinKey": @"ACE32"}
+                          ]},
+                          @{@"title": @"Weapons - Sniper Rifles", @"icon": @"scope", @"rows": @[
+                              @{@"label": @"Kar98-k", @"type": @"counter", @"skinKey": @"Kar98-k"},
+                              @{@"label": @"M24", @"type": @"counter", @"skinKey": @"M24"},
+                              @{@"label": @"AWM", @"type": @"counter", @"skinKey": @"AWM"}
+                          ]},
+                          @{@"title": @"Vehicles - Land & Special", @"icon": @"car.fill", @"rows": @[
+                              @{@"label": @"Dacia", @"type": @"counter", @"skinKey": @"Dacia"},
+                              @{@"label": @"UAZ", @"type": @"counter", @"skinKey": @"UAZ"},
+                              @{@"label": @"MotoBike", @"type": @"counter", @"skinKey": @"MotoBike"},
+                              @{@"label": @"BigFoot", @"type": @"counter", @"skinKey": @"BigFoot"},
+                              @{@"label": @"Mirado", @"type": @"counter", @"skinKey": @"Mirado"},
+                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"}
+                          ]}
+                      ];
+                  case ARVIPMainTabAim:
+                      return @[
+                          @{@"title": @"Targeting Engine", @"icon": @"scope", @"rows": @[
+                              @{@"label": @"Bullet Track", @"type": @"switch", @"value": @(st.bulletTrack), @"key": @"bulletTrack"},
+                              @{@"label": @"AimBot Visual", @"type": @"switch", @"value": @(st.aimBotVisual), @"key": @"aimBotVisual"}
+                          ]},
+                          @{@"title": @"Combat Assist", @"icon": @"target", @"rows": @[
+                              @{@"label": @"Auto Fire", @"type": @"switch", @"value": @(st.autoFire), @"key": @"autoFire"},
+                              @{@"label": @"Auto Magnet", @"type": @"switch", @"value": @(st.autoMagnet), @"key": @"autoMagnet"},
+                              @{@"label": @"Auto Stand", @"type": @"switch", @"value": @(st.autoStand), @"key": @"autoStand"},
+                              @{@"label": @"Safe AimBot 150m", @"type": @"switch", @"value": @(st.safeAimBot150m), @"key": @"safeAimBot150m"},
+                              @{@"label": @"Target Line", @"type": @"switch", @"value": @(st.aimTargetLine), @"key": @"aimTargetLine"}
+                          ]},
+                          @{@"title": @"Range & FOV", @"icon": @"circle.dashed", @"rows": @[
+                              @{@"label": @"Distance Limit", @"type": @"slider", @"value": @(st.distanceLimit), @"min": @30, @"max": @500, @"fmt": @"%.1f m", @"key": @"distanceLimit"}
+                          ]},
+                          @{@"title": @"Filters & Visibility", @"icon": @"line.3.horizontal.decrease.circle", @"rows": @[
+                              @{@"label": @"Ignore Knocked", @"type": @"switch", @"value": @(st.ignoreKnocked), @"key": @"ignoreKnocked"},
+                              @{@"label": @"Ignore AI/Bots", @"type": @"switch", @"value": @(st.ignoreAIBotsAim), @"key": @"ignoreAIBotsAim"},
+                              @{@"label": @"Visibility Check", @"type": @"switch", @"value": @(st.visibilityCheck), @"key": @"visibilityCheck"}
+                          ]}
+                      ];
+                  case ARVIPMainTabFriend:
+                      return @[
+                          @{@"title": @"Add Friend by ID", @"icon": @"person.badge.plus", @"rows": @[
+                              @{@"label": @"Friend ID...", @"type": @"info", @"detail": st.friendIDInput.length ? st.friendIDInput : @"Friend ID..."},
+                              @{@"label": @"Paste / Copy", @"type": @"action", @"action": @"pasteFriendID"}
+                          ]},
+                          @{@"title": @"Saved Friends", @"icon": @"bookmark.fill", @"rows": @[
+                              @{@"label": @"No friends saved.", @"type": @"info", @"detail": @"0"}
+                          ]},
+                          @{@"title": @"In-Game Players", @"icon": @"list.bullet.rectangle", @"rows": @[
+                              @{@"label": @"Name  |  ID  |  Friend  |  Copy", @"type": @"info", @"detail": @"0"}
+                          ]}
+                      ];
+                  case ARVIPMainTabSettings: {
+                      CGSize screenSize = [UIScreen mainScreen].bounds.size;
+                      CGFloat scale = [UIScreen mainScreen].scale;
+                      NSString *resStr = [NSString stringWithFormat:@"%.0fx%.0f", screenSize.width * scale, screenSize.height * scale];
+                      NSString *iosVer = [[UIDevice currentDevice] systemVersion] ?: @"iOS";
+                      return @[
+                          @{@"title": @"Config Profiles", @"icon": @"folder.fill", @"rows": @[
+                              @{@"label": @"Active Profile", @"type": @"info", @"detail": st.configProfileName},
+                              @{@"label": @"New config name...", @"type": @"info", @"detail": st.newConfigName.length ? st.newConfigName : @"Default"}
+                          ]},
+                          @{@"title": @"Utilities", @"icon": @"wrench.and.screwdriver.fill", @"rows": @[
+                              @{@"label": @"Bypass", @"type": @"info", @"detail": @"Ready"},
+                              @{@"label": @"Skip Gust", @"type": @"switch", @"value": @(st.skipGust), @"key": @"skipGust"},
+                              @{@"label": @"RESET GUEST", @"type": @"action", @"action": @"resetGuest"}
+                          ]},
+                          @{@"title": @"Device Telemetry", @"icon": @"iphone", @"rows": @[
+                              @{@"label": @"iOS", @"type": @"info", @"detail": iosVer},
+                              @{@"label": @"Resolution", @"type": @"info", @"detail": resStr},
+                              @{@"label": @"FPS", @"type": @"info", @"detail": @"60"},
+                              @{@"label": @"Version", @"type": @"info", @"detail": @"4.7.0"}
+                          ]}
+                      ];
+                  }
+              }
+          }
+
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.25];
+              self.tabButtons = [NSMutableArray array];
+
+              CGFloat w = MIN(self.view.bounds.size.width - 48, 760);
+              CGFloat h = MIN(self.view.bounds.size.height - 36, 460);
+              self.panelView = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - w) * 0.5,
+                                                                        (self.view.bounds.size.height - h) * 0.5, w, h)];
+              self.panelView.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.13 alpha:[ARVIPMenuStore shared].menuOpacity];
+              self.panelView.layer.cornerRadius = 18;
+              self.panelView.layer.borderWidth = 1;
+              self.panelView.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.12].CGColor;
+              self.panelView.clipsToBounds = YES;
+              [self.view addSubview:self.panelView];
+
+              CGFloat railW = 190;
+              UIView *rail = [[UIView alloc] initWithFrame:CGRectMake(0, 0, railW, h)];
+              rail.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.10 alpha:1.0];
+              [self.panelView addSubview:rail];
+
+              UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(14, 14, railW - 28, 22)];
+              brand.text = @"AR IOS VIP";
+              brand.textColor = [UIColor whiteColor];
+              brand.font = [UIFont boldSystemFontOfSize:16];
+              [rail addSubview:brand];
+
+              UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, railW - 28, 16)];
+              sub.text = @"iOS Pro • v4.7";
+              sub.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+              sub.font = [UIFont systemFontOfSize:11];
+              [rail addSubview:sub];
+
+              NSArray *titles = [self tabTitles];
+              NSArray *icons = [self tabSystemIcons];
+              for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+                  UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+                  btn.frame = CGRectMake(10, 64 + i * 42, railW - 20, 36);
+                  btn.tag = i;
+                  btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+                  btn.layer.cornerRadius = 10;
+                  btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
+                  btn.imageEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 0);
+                  [btn setTitle:titles[i] forState:UIControlStateNormal];
+                  if (@available(iOS 13.0, *)) {
+                      [btn setImage:[UIImage systemImageNamed:icons[i]] forState:UIControlStateNormal];
+                  }
+                  [btn addTarget:self action:@selector(onSelectTab:) forControlEvents:UIControlEventTouchUpInside];
+                  [rail addSubview:btn];
+                  [self.tabButtons addObject:btn];
+              }
+
+              UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+              closeBtn.frame = CGRectMake(w - 42, 12, 30, 30);
+              [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+              [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+              [closeBtn addTarget:self action:@selector(onClose) forControlEvents:UIControlEventTouchUpInside];
+              [self.panelView addSubview:closeBtn];
+
+              self.contentTable = [[UITableView alloc] initWithFrame:CGRectMake(railW, 52, w - railW, h - 52) style:UITableViewStyleInsetGrouped];
+              self.contentTable.backgroundColor = [UIColor clearColor];
+              self.contentTable.dataSource = self;
+              self.contentTable.delegate = self;
+              [self.panelView addSubview:self.contentTable];
+
+              [self refreshTabStyles];
+          }
+
+          - (void)refreshTabStyles {
+              for (UIButton *btn in self.tabButtons) {
+                  BOOL active = (btn.tag == self.currentTab);
+                  btn.backgroundColor = active ? [UIColor colorWithRed:0.36 green:0.25 blue:0.88 alpha:0.35] : [UIColor clearColor];
+                  btn.tintColor = active ? [UIColor whiteColor] : [UIColor colorWithWhite:0.65 alpha:1.0];
+                  [btn setTitleColor:(active ? [UIColor whiteColor] : [UIColor colorWithWhite:0.65 alpha:1.0]) forState:UIControlStateNormal];
+              }
+              [self.contentTable reloadData];
+          }
+
+          - (void)onSelectTab:(UIButton *)sender {
+              self.currentTab = sender.tag;
+              [self refreshTabStyles];
+          }
+
+          - (void)onClose {
+              [self dismissViewControllerAnimated:YES completion:nil];
+          }
+
+          - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+              return [[self sectionsForCurrentTab] count];
+          }
+
+          - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+              return [self sectionsForCurrentTab][section][@"title"];
+          }
+
+          - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+              NSArray *rows = [self sectionsForCurrentTab][section][@"rows"];
+              return rows.count;
+          }
+
+          - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+              static NSString *cellId = @"ARVIPCell";
+              UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
+              if (!cell) {
+                  cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:cellId];
+              }
+              cell.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
+              cell.textLabel.textColor = [UIColor whiteColor];
+              cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+              cell.accessoryView = nil;
+
+              NSDictionary *row = [self sectionsForCurrentTab][indexPath.section][@"rows"][indexPath.row];
+              NSString *type = row[@"type"];
+              cell.textLabel.text = row[@"label"];
+              cell.detailTextLabel.text = nil;
+
+              if ([type isEqualToString:@"switch"]) {
+                  UISwitch *sw = [[UISwitch alloc] init];
+                  sw.on = [row[@"value"] boolValue];
+                  sw.accessibilityIdentifier = row[@"key"];
+                  [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+                  cell.accessoryView = sw;
+              } else if ([type isEqualToString:@"info"]) {
+                  cell.detailTextLabel.text = row[@"detail"] ?: @"";
+              } else if ([type isEqualToString:@"counter"]) {
+                  NSString *sKey = row[@"skinKey"];
+                  NSInteger val = [[ARVIPMenuStore shared].skinCounters[sKey] integerValue];
+                  cell.detailTextLabel.text = [NSString stringWithFormat:@"%ld", (long)val];
+              } else if ([type isEqualToString:@"slider"]) {
+                  cell.detailTextLabel.text = [NSString stringWithFormat:row[@"fmt"], [row[@"value"] floatValue]];
+              } else if ([type isEqualToString:@"segment"]) {
+                  NSArray *opts = row[@"options"];
+                  NSInteger idx = [row[@"index"] integerValue];
+                  cell.detailTextLabel.text = (idx >= 0 && idx < (NSInteger)opts.count) ? opts[idx] : @"";
+              }
+
+              return cell;
+          }
+
+          - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+              [tableView deselectRowAtIndexPath:indexPath animated:YES];
+              NSDictionary *row = [self sectionsForCurrentTab][indexPath.section][@"rows"][indexPath.row];
+              NSString *type = row[@"type"];
+              ARVIPMenuStore *st = [ARVIPMenuStore shared];
+
+              if ([type isEqualToString:@"counter"]) {
+                  NSString *sKey = row[@"skinKey"];
+                  NSInteger cur = [st.skinCounters[sKey] integerValue];
+                  st.skinCounters[sKey] = @(cur + 1);
+                  [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+              } else if ([type isEqualToString:@"segment"]) {
+                  NSArray *opts = row[@"options"];
+                  NSString *key = row[@"key"];
+                  NSInteger cur = [[st valueForKey:key] integerValue];
+                  [st setValue:@((cur + 1) % (NSInteger)opts.count) forKey:key];
+                  [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+              } else if ([type isEqualToString:@"slider"]) {
+                  NSString *key = row[@"key"];
+                  float cur = [[st valueForKey:key] floatValue];
+                  float maxVal = [row[@"max"] floatValue];
+                  float minVal = [row[@"min"] floatValue];
+                  float step = (maxVal - minVal) / 10.0f;
+                  float next = cur + step;
+                  if (next > maxVal) next = minVal;
+                  [st setValue:@(next) forKey:key];
+                  [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+              } else if ([type isEqualToString:@"action"]) {
+                  NSString *act = row[@"action"];
+                  if ([act isEqualToString:@"pasteFriendID"]) {
+                      NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
+                      if (clip.length > 0) st.friendIDInput = clip;
+                      [tableView reloadData];
+                  } else if ([act isEqualToString:@"resetGuest"]) {
+                      st.configProfileName = @"Default";
+                      [tableView reloadData];
+                  }
+              }
+          }
+
+          - (void)onSwitchChanged:(UISwitch *)sw {
+              NSString *key = sw.accessibilityIdentifier;
+              if (key.length > 0) {
+                  [[ARVIPMenuStore shared] setValue:@(sw.isOn) forKey:key];
+              }
+          }
+
+          @end
+          """
+
+          with open(os.path.join(src_root, "ARVIPMenuStore.h"), "w", encoding="utf-8") as f:
+              f.write(store_h)
+          with open(os.path.join(src_root, "ARVIPMenuUI.mm"), "w", encoding="utf-8") as f:
+              f.write(ui_mm)
 
           header_index = {}
           for root, _, files in os.walk(src_root):
@@ -86,11 +604,9 @@ jobs:
                   matches = [p for p in header_index.get(base_low, []) if os.path.abspath(p) != os.path.abspath(dest_path)]
                   if matches:
                       shutil.copy2(matches[0], dest_path)
-                      print(f"Kopyalandi: {matches[0]} -> {dest_path}")
                   else:
                       with open(dest_path, "w", encoding="utf-8") as f:
                           f.write("#pragma once\n")
-                      print(f"Eksik baslik icin stub olusturuldu: {dest_path}")
 
           basic_header = os.path.join(sdk_dir, "LUCFER-XO_Basic.hpp")
           orig_basic = ""
@@ -98,28 +614,10 @@ jobs:
               with open(basic_header, "r", encoding="utf-8", errors="ignore") as f:
                   orig_basic = f.read()
 
-          tarray_include = ""
-          tarray_re = re.compile(r"template\s*<[^>]*class\s+TArray")
-          for root, _, files in os.walk(src_root):
-              for name in sorted(files):
-                  if name.lower().endswith((".h", ".hpp", ".hxx")):
-                      full = os.path.join(root, name)
-                      if os.path.abspath(full) == os.path.abspath(basic_header):
-                          continue
-                      try:
-                          with open(full, "r", encoding="utf-8", errors="ignore") as f:
-                              txt = f.read()
-                          if tarray_re.search(txt):
-                              tarray_include = f'#include "{full}"\n'
-                              break
-                      except OSError:
-                          pass
-              if tarray_include:
-                  break
-
           fallback_tarray = (
               "#ifndef TARRAY_FALLBACK_DEFINED\n"
               "#define TARRAY_FALLBACK_DEFINED\n"
+              "#include <vector>\n"
               "template <typename InElementType, typename InAllocator = void>\n"
               "class TArray {\n"
               "public:\n"
@@ -138,21 +636,42 @@ jobs:
               "};\n"
               "#endif\n"
           )
-
-          patched_basic = (
-              "#pragma once\n"
-              "#include <cstddef>\n"
-              "#include <cstdint>\n"
-              "#include <vector>\n"
-              + tarray_include
-              + fallback_tarray
-              + "\n"
-              + orig_basic
-          )
           with open(basic_header, "w", encoding="utf-8") as f:
-              f.write(patched_basic)
-          print("LUCFER-XO_Basic.hpp guncellendi.")
+              f.write("#pragma once\n" + fallback_tarray + "\n" + orig_basic)
+
+          menu_key_path = os.path.join(src_root, "AriosMenuKey.mm")
+          if os.path.isfile(menu_key_path):
+              with open(menu_key_path, "r", encoding="utf-8", errors="ignore") as f:
+                  mk = f.read()
+              mk = re.sub(
+                  r"-\s*\(void\)\s*setTopResetGuestVisible:\s*\(BOOL\)\s*visible\s*\{.*?\n\}",
+                  "- (void)setTopResetGuestVisible:(BOOL)visible {\n    [_topResetGuestBtn removeFromSuperview];\n    _topResetGuestBtn = nil;\n}",
+                  mk,
+                  flags=re.DOTALL,
+              )
+              mk = re.sub(
+                  r"-\s*\(void\)\s*openSupport\s*\{.*?\n\}",
+                  "- (void)openSupport {\n"
+                  "    NSURL *appUrl = [NSURL URLWithString:@\"tg://resolve?domain=aremreee\"];\n"
+                  "    NSURL *webUrl = [NSURL URLWithString:@\"https://t.me/aremreee\"];\n"
+                  "    UIApplication *app = [UIApplication sharedApplication];\n"
+                  "    if (appUrl && [app canOpenURL:appUrl]) {\n"
+                  "        [app openURL:appUrl options:@{} completionHandler:nil];\n"
+                  "    } else if (webUrl) {\n"
+                  "        [app openURL:webUrl options:@{} completionHandler:nil];\n"
+                  "    }\n"
+                  "}",
+                  mk,
+                  flags=re.DOTALL,
+              )
+              with open(menu_key_path, "w", encoding="utf-8") as f:
+                  f.write(mk)
           PYEOF
+
+          find "$SRC_ROOT" -type f \( \
+            -iname "*.cpp" -o -iname "*.cc" -o -iname "*.cxx" -o \
+            -iname "*.c" -o -iname "*.mm" -o -iname "*.m" \
+          \) | LC_ALL=C sort > build_work/sources.list
 
       - name: Compile source files and link single .dylib
         shell: bash
@@ -176,11 +695,6 @@ jobs:
           while IFS= read -r -d '' inc_dir; do
             COMMON_FLAGS+=("-I$inc_dir")
           done < <(find "$SRC_ROOT" -type d -print0)
-
-          while IFS= read -r -d '' sdk_dir; do
-            parent_dir=$(dirname "$sdk_dir")
-            COMMON_FLAGS+=("-I$parent_dir")
-          done < <(find "$SRC_ROOT" -type d -iname "SDK" -print0)
 
           CPP_FLAGS=(
             "${COMMON_FLAGS[@]}"
@@ -216,9 +730,6 @@ jobs:
             echo "$obj_file" >> "$OBJ_LIST"
           done < build_work/sources.list
 
-          OBJ_COUNT=$(wc -l < "$OBJ_LIST" | tr -d ' ')
-          echo "Derlenen toplam nesne (.o) sayisi: $OBJ_COUNT"
-
           xargs clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
@@ -235,7 +746,6 @@ jobs:
             -o out_dylib/AR_IOS_VIP_4.7.dylib < "$OBJ_LIST"
 
           ls -lh out_dylib/AR_IOS_VIP_4.7.dylib
-          file out_dylib/AR_IOS_VIP_4.7.dylib
 
       - name: Upload built .dylib artifact
         uses: actions/upload-artifact@v4
