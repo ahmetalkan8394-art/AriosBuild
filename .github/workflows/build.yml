@@ -130,7 +130,7 @@ jobs:
 
           @property (nonatomic, copy) NSString *friendIDInput;
           @property (nonatomic, copy) NSString *configProfileName;
-          @property (nonatomic, copy) NSString *profileDraftName __attribute__((objc_method_family(none)));
+          @property (nonatomic, copy) NSString *profileDraftName;
           @property (nonatomic, assign) BOOL skipGust;
           @property (nonatomic, assign) BOOL antiCheatGuard;
           @property (nonatomic, assign) BOOL antiBanSafeMode;
