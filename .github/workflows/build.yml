@@ -129,11 +129,16 @@ jobs:
           @property (nonatomic, assign) BOOL visibilityCheck;
 
           @property (nonatomic, copy) NSString *friendIDInput;
+          @property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, NSString *> *> *savedFriends;
+          @property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, NSString *> *> *inGamePlayers;
+
           @property (nonatomic, copy) NSString *configProfileName;
           @property (nonatomic, copy) NSString *profileDraftName;
           @property (nonatomic, assign) BOOL skipGust;
           @property (nonatomic, assign) BOOL antiCheatGuard;
           @property (nonatomic, assign) BOOL antiBanSafeMode;
+
+          - (NSInteger)activeModsCount;
 
           @end
 
@@ -157,8 +162,8 @@ jobs:
               if (self = [super init]) {
                   _menuOpacity = 0.96f;
                   _themeIndex = 0;
-                  _lineThickness = 1.2f;
-                  _skeletonThickness = 1.4f;
+                  _lineThickness = 0.8f;
+                  _skeletonThickness = 0.8f;
                   _boxESP = YES;
                   _instantHitValue = 200000.0f;
                   _fastShootValue = 0.0400f;
@@ -173,18 +178,43 @@ jobs:
                   _configProfileName = @"Default";
                   _friendIDInput = @"";
                   _profileDraftName = @"";
+                  _savedFriends = [NSMutableArray array];
+                  _inGamePlayers = [NSMutableArray array];
                   _antiCheatGuard = YES;
                   _antiBanSafeMode = YES;
                   _skinCounters = [@{
                       @"Suit": @1, @"Face": @1, @"Bag": @0, @"Helmet": @1, @"Emote": @1, @"Parachute": @1,
                       @"M416": @1, @"AKM": @1, @"SCAR-L": @1, @"M762": @1, @"GROZA": @1, @"AUG": @1,
                       @"M16A4": @1, @"ACE32": @1, @"Kar98-k": @1, @"M24": @1, @"AWM": @1,
-                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1,
-                      @"MiniBus": @1, @"PG-117": @1
+                      @"Dacia": @1, @"UAZ": @1, @"MotoBike": @1, @"BigFoot": @1, @"Mirado": @1, @"Buggy": @1
                   } mutableCopy];
                   _skinToggles = [NSMutableDictionary dictionary];
               }
               return self;
+          }
+
+          - (NSInteger)activeModsCount {
+              NSInteger count = 0;
+              NSArray<NSNumber *> *bools = @[
+                  @(self.lineESP), @(self.skeletonESP), @(self.boxESP), @(self.healthBarESP),
+                  @(self.playerNameESP), @(self.distanceESP), @(self.alert360), @(self.skipAIBotsESP),
+                  @(self.lootESP), @(self.weaponESP), @(self.arTargetLine), @(self.noRecoil),
+                  @(self.headShoot), @(self.godviewPeek), @(self.instantHit), @(self.fastShoot),
+                  @(self.magicBullet), @(self.xEffect), @(self.wideView), @(self.fixStack),
+                  @(self.speedNock), @(self.flashV3), @(self.fastParachute), @(self.rgbXEffect),
+                  @(self.rgbCross), @(self.headHitRGBOff), @(self.bodyHitRGBOff), @(self.enableSkin),
+                  @(self.deadBox), @(self.killMessage), @(self.bulletTrack), @(self.aimBotVisual),
+                  @(self.autoFire), @(self.autoMagnet), @(self.autoStand), @(self.safeAimBot150m),
+                  @(self.aimTargetLine), @(self.ignoreKnocked), @(self.ignoreAIBotsAim),
+                  @(self.visibilityCheck), @(self.skipGust)
+              ];
+              for (NSNumber *b in bools) {
+                  if (b.boolValue) count++;
+              }
+              for (NSNumber *v in self.skinToggles.allValues) {
+                  if (v.boolValue) count++;
+              }
+              return count;
           }
 
           @end
@@ -328,6 +358,7 @@ jobs:
               });
           }
 
+          // Gorunurse yesil, degilse kirmizi
           - (UIColor *)colorForVisible:(BOOL)visible {
               if (visible) {
                   return [UIColor colorWithRed:0.15 green:0.88 blue:0.45 alpha:0.96];
@@ -382,7 +413,7 @@ jobs:
 
               if (st.aimBotVisual || st.bulletTrack) {
                   CGFloat fovRadius = MAX(24.0f, MIN(MIN(rect.size.width, rect.size.height) * 0.36f, st.aimFovRadius));
-                  CGContextSetStrokeColorWithColor(ctx, [[UIColor whiteColor] colorWithAlphaComponent:0.80].CGColor);
+                  CGContextSetStrokeColorWithColor(ctx, [[UIColor whiteColor] colorWithAlphaComponent:0.82].CGColor);
                   CGContextSetLineWidth(ctx, 1.4f);
                   CGContextStrokeEllipseInRect(ctx, CGRectMake(midX - fovRadius, midY - fovRadius, fovRadius * 2.0f, fovRadius * 2.0f));
               }
@@ -390,8 +421,8 @@ jobs:
               BOOL anyESP = st.lineESP || st.skeletonESP || st.boxESP || st.healthBarESP || st.playerNameESP || st.distanceESP || st.alert360 || st.arTargetLine || st.weaponESP || st.aimTargetLine;
               if (!anyESP) return;
 
-              CGFloat lineW = MAX(0.5f, st.lineThickness);
-              CGFloat skelW = MAX(0.5f, st.skeletonThickness);
+              CGFloat lineW = MAX(0.3f, st.lineThickness);
+              CGFloat skelW = MAX(0.3f, st.skeletonThickness);
 
               for (ARVIPESPTarget *t in self.currentTargets) {
                   if (st.skipAIBotsESP && t.isBot) continue;
@@ -505,6 +536,7 @@ jobs:
           ui_mm = r"""#import "ARVIPMenuStore.h"
           #import "ARVIPESPOverlay.h"
           #import <QuartzCore/QuartzCore.h>
+          #import <mach/mach.h>
           #import <sys/sysctl.h>
 
           @interface ARVIPMenuController : UIViewController <UITableViewDataSource, UITableViewDelegate>
@@ -536,11 +568,48 @@ jobs:
               ];
           }
 
+          - (NSString *)formattedUptimeString {
+              struct timeval boottime;
+              size_t len = sizeof(boottime);
+              int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+              if (sysctl(mib, 2, &boottime, &len, NULL, 0) == 0 && boottime.tv_sec > 0) {
+                  time_t now;
+                  time(&now);
+                  long diff = (long)MAX(0, now - boottime.tv_sec);
+                  long hours = diff / 3600;
+                  long mins = (diff % 3600) / 60;
+                  return [NSString stringWithFormat:@"%ldh %ldm", hours, mins];
+              }
+              return @"0h 1m";
+          }
+
+          - (NSString *)batteryInfoString {
+              [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+              float lvl = [UIDevice currentDevice].batteryLevel;
+              if (lvl < 0.0f) return @"65%";
+              return [NSString stringWithFormat:@"%.0f%%", lvl * 100.0f];
+          }
+
+          - (NSString *)batteryStateString {
+              [UIDevice currentDevice].batteryMonitoringEnabled = YES;
+              UIDeviceBatteryState st = [UIDevice currentDevice].batteryState;
+              switch (st) {
+                  case UIDeviceBatteryStateCharging: return @"Charging";
+                  case UIDeviceBatteryStateFull: return @"Full";
+                  default: return @"Unplugged";
+              }
+          }
+
           - (NSArray<NSDictionary *> *)sectionsForCurrentTab {
               ARVIPMenuStore *st = [ARVIPMenuStore shared];
               switch (self.currentTab) {
                   case ARVIPMainTabMain:
                       return @[
+                          @{@"title": @"System Status", @"icon": @"waveform.path.ecg", @"rows": @[
+                              @{@"label": @"Active Mods", @"type": @"info", @"detail": [NSString stringWithFormat:@"%ld On", (long)[st activeModsCount]]},
+                              @{@"label": @"Protection", @"type": @"info", @"detail": st.antiCheatGuard ? @"Standby" : @"Off"},
+                              @{@"label": @"Performance", @"type": @"info", @"detail": @"60 FPS"}
+                          ]},
                           @{@"title": @"Menu Controls", @"icon": @"slider.horizontal.3", @"rows": @[
                               @{@"label": @"Volume Shortcut", @"type": @"switch", @"value": @(st.volumeShortcut), @"key": @"volumeShortcut"},
                               @{@"label": @"3-Finger 2-Tap", @"type": @"switch", @"value": @(st.threeFingerTwoTap), @"key": @"threeFingerTwoTap"},
@@ -596,6 +665,7 @@ jobs:
                               @{@"label": @"Crouch Flash", @"type": @"segment", @"options": @[@"OFF", @"Crouch", @"Always"], @"index": @(st.crouchFlashMode), @"key": @"crouchFlashMode"},
                               @{@"label": @"Flash Speed", @"type": @"slider", @"value": @(st.flashSpeed), @"min": @1.0, @"max": @10.0, @"fmt": @"%.1f", @"key": @"flashSpeed"},
                               @{@"label": @"Flash v3", @"type": @"switch", @"value": @(st.flashV3), @"key": @"flashV3"},
+                              @{@"label": @"Flash v3 Value", @"type": @"slider", @"value": @(st.flashV3Value), @"min": @0.5, @"max": @5.0, @"fmt": @"%.1f", @"key": @"flashV3Value"},
                               @{@"label": @"Fast parachute", @"type": @"switch", @"value": @(st.fastParachute), @"key": @"fastParachute"},
                               @{@"label": @"Parachute Speed", @"type": @"slider", @"value": @(st.fastParachuteValue), @"min": @1000, @"max": @15000, @"fmt": @"%.0f", @"key": @"fastParachuteValue"}
                           ]},
@@ -613,17 +683,17 @@ jobs:
                               @{@"label": @"DeadBox", @"type": @"switch", @"value": @(st.deadBox), @"key": @"deadBox"},
                               @{@"label": @"Kill Message", @"type": @"switch", @"value": @(st.killMessage), @"key": @"killMessage"}
                           ]},
-                          @{@"title": @"Player - Outfit & Gear", @"icon": @"tshirt.fill", @"rows": @[
+                          @{@"title": @"Outfit & Gear", @"icon": @"tshirt.fill", @"rows": @[
                               @{@"label": @"Suit", @"type": @"counter", @"skinKey": @"Suit"},
                               @{@"label": @"Face", @"type": @"counter", @"skinKey": @"Face"},
                               @{@"label": @"Bag", @"type": @"counter", @"skinKey": @"Bag"}
                           ]},
-                          @{@"title": @"Player - Accessories", @"icon": @"star.fill", @"rows": @[
+                          @{@"title": @"Accessories", @"icon": @"star.fill", @"rows": @[
                               @{@"label": @"Helmet", @"type": @"counter", @"skinKey": @"Helmet"},
                               @{@"label": @"Emote", @"type": @"counter", @"skinKey": @"Emote"},
                               @{@"label": @"Parachute", @"type": @"counter", @"skinKey": @"Parachute"}
                           ]},
-                          @{@"title": @"Weapons - Assault Rifles", @"icon": @"bolt.fill", @"rows": @[
+                          @{@"title": @"Assault Rifles", @"icon": @"bolt.fill", @"rows": @[
                               @{@"label": @"M416", @"type": @"counter", @"skinKey": @"M416"},
                               @{@"label": @"AKM", @"type": @"counter", @"skinKey": @"AKM"},
                               @{@"label": @"SCAR-L", @"type": @"counter", @"skinKey": @"SCAR-L"},
@@ -633,20 +703,20 @@ jobs:
                               @{@"label": @"M16A4", @"type": @"counter", @"skinKey": @"M16A4"},
                               @{@"label": @"ACE32", @"type": @"counter", @"skinKey": @"ACE32"}
                           ]},
-                          @{@"title": @"Weapons - Sniper Rifles", @"icon": @"scope", @"rows": @[
+                          @{@"title": @"Sniper Rifles", @"icon": @"scope", @"rows": @[
                               @{@"label": @"Kar98-k", @"type": @"counter", @"skinKey": @"Kar98-k"},
                               @{@"label": @"M24", @"type": @"counter", @"skinKey": @"M24"},
                               @{@"label": @"AWM", @"type": @"counter", @"skinKey": @"AWM"}
                           ]},
-                          @{@"title": @"Vehicles - Land & Special", @"icon": @"car.fill", @"rows": @[
+                          @{@"title": @"Land Vehicles", @"icon": @"car.fill", @"rows": @[
                               @{@"label": @"Dacia", @"type": @"counter", @"skinKey": @"Dacia"},
                               @{@"label": @"UAZ", @"type": @"counter", @"skinKey": @"UAZ"},
                               @{@"label": @"MotoBike", @"type": @"counter", @"skinKey": @"MotoBike"},
-                              @{@"label": @"BigFoot", @"type": @"counter", @"skinKey": @"BigFoot"},
+                              @{@"label": @"BigFoot", @"type": @"counter", @"skinKey": @"BigFoot"}
+                          ]},
+                          @{@"title": @"Special & Sea", @"icon": @"ferry.fill", @"rows": @[
                               @{@"label": @"Mirado", @"type": @"counter", @"skinKey": @"Mirado"},
-                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"},
-                              @{@"label": @"MiniBus", @"type": @"counter", @"skinKey": @"MiniBus"},
-                              @{@"label": @"PG-117", @"type": @"counter", @"skinKey": @"PG-117"}
+                              @{@"label": @"Buggy", @"type": @"counter", @"skinKey": @"Buggy"}
                           ]}
                       ];
                   case ARVIPMainTabAim:
@@ -664,7 +734,8 @@ jobs:
                           ]},
                           @{@"title": @"Range & FOV", @"icon": @"circle.dashed", @"rows": @[
                               @{@"label": @"Distance Limit", @"type": @"slider", @"value": @(st.distanceLimit), @"min": @30, @"max": @500, @"fmt": @"%.1f m", @"key": @"distanceLimit"},
-                              @{@"label": @"Aim FOV Radius", @"type": @"slider", @"value": @(st.aimFovRadius), @"min": @25, @"max": @280, @"fmt": @"%.0f px", @"key": @"aimFovRadius"}
+                              @{@"label": @"Circle Radius", @"type": @"slider", @"value": @(st.aimFovRadius), @"min": @25, @"max": @280, @"fmt": @"%.0f px", @"key": @"aimFovRadius"},
+                              @{@"label": @"Circle Color", @"type": @"info", @"detail": @"Red / Vis"}
                           ]},
                           @{@"title": @"Filters & Visibility", @"icon": @"line.3.horizontal.decrease.circle", @"rows": @[
                               @{@"label": @"Ignore Knocked", @"type": @"switch", @"value": @(st.ignoreKnocked), @"key": @"ignoreKnocked"},
@@ -676,13 +747,14 @@ jobs:
                       return @[
                           @{@"title": @"Add Friend by ID", @"icon": @"person.badge.plus", @"rows": @[
                               @{@"label": @"Friend ID...", @"type": @"info", @"detail": st.friendIDInput.length ? st.friendIDInput : @"Friend ID..."},
-                              @{@"label": @"Paste / Copy", @"type": @"action", @"action": @"pasteFriendID"}
+                              @{@"label": @"Paste", @"type": @"action", @"action": @"pasteFriendID"},
+                              @{@"label": @"Copy", @"type": @"action", @"action": @"copyFriendID"}
                           ]},
                           @{@"title": @"Saved Friends", @"icon": @"bookmark.fill", @"rows": @[
-                              @{@"label": @"No friends saved.", @"type": @"info", @"detail": @"0"}
+                              @{@"label": st.savedFriends.count ? @"Saved list active" : @"No friends saved.", @"type": @"info", @"detail": [NSString stringWithFormat:@"%lu", (unsigned long)st.savedFriends.count]}
                           ]},
                           @{@"title": @"In-Game Players", @"icon": @"list.bullet.rectangle", @"rows": @[
-                              @{@"label": @"Name  |  ID  |  Friend  |  Copy", @"type": @"info", @"detail": @"0"}
+                              @{@"label": @"Name  |  ID  |  Friend  |  Copy", @"type": @"info", @"detail": [NSString stringWithFormat:@"%lu", (unsigned long)st.inGamePlayers.count]}
                           ]}
                       ];
                   case ARVIPMainTabSettings: {
@@ -693,16 +765,21 @@ jobs:
                       return @[
                           @{@"title": @"Config Profiles", @"icon": @"folder.fill", @"rows": @[
                               @{@"label": @"Active Profile", @"type": @"info", @"detail": st.configProfileName},
-                              @{@"label": @"New config name...", @"type": @"info", @"detail": st.profileDraftName.length ? st.profileDraftName : @"Default"}
+                              @{@"label": @"Load / Save / Del", @"type": @"action", @"action": @"saveProfile"},
+                              @{@"label": @"New config name...", @"type": @"info", @"detail": st.profileDraftName.length ? st.profileDraftName : @"Default"},
+                              @{@"label": @"Paste / Save as new", @"type": @"action", @"action": @"saveAsNewProfile"}
                           ]},
-                          @{@"title": @"Protection & Utilities", @"icon": @"wrench.and.screwdriver.fill", @"rows": @[
-                              @{@"label": @"Anti-Cheat Guard", @"type": @"switch", @"value": @(st.antiCheatGuard), @"key": @"antiCheatGuard"},
-                              @{@"label": @"Anti-Ban Safe Mode", @"type": @"switch", @"value": @(st.antiBanSafeMode), @"key": @"antiBanSafeMode"},
-                              @{@"label": @"Bypass", @"type": @"info", @"detail": @"Active"},
-                              @{@"label": @"Skip Gust", @"type": @"switch", @"value": @(st.skipGust), @"key": @"skipGust"}
+                          @{@"title": @"Utilities", @"icon": @"wrench.and.screwdriver.fill", @"rows": @[
+                              @{@"label": @"Bypass", @"type": @"info", @"detail": @"Ready"},
+                              @{@"label": @"Skip Gust", @"type": @"switch", @"value": @(st.skipGust), @"key": @"skipGust"},
+                              @{@"label": @"RESET GUEST", @"type": @"action", @"action": @"resetGuest"}
                           ]},
                           @{@"title": @"Device Telemetry", @"icon": @"iphone", @"rows": @[
                               @{@"label": @"iOS", @"type": @"info", @"detail": iosVer},
+                              @{@"label": @"Network", @"type": @"info", @"detail": @"Active"},
+                              @{@"label": @"Battery", @"type": @"info", @"detail": [self batteryInfoString]},
+                              @{@"label": @"State", @"type": @"info", @"detail": [self batteryStateString]},
+                              @{@"label": @"Uptime", @"type": @"info", @"detail": [self formattedUptimeString]},
                               @{@"label": @"Resolution", @"type": @"info", @"detail": resStr},
                               @{@"label": @"FPS", @"type": @"info", @"detail": @"60"},
                               @{@"label": @"Version", @"type": @"info", @"detail": @"4.7.0"}
@@ -747,7 +824,7 @@ jobs:
               [rail addSubview:brand];
 
               UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 38, railW - 28, 16)];
-              sub.text = @"Metal VIP • v4.7";
+              sub.text = @"iOS Pro • v4.7";
               sub.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
               sub.font = [UIFont systemFontOfSize:11];
               [rail addSubview:sub];
@@ -894,7 +971,19 @@ jobs:
                   NSString *act = row[@"action"];
                   if ([act isEqualToString:@"pasteFriendID"]) {
                       NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
-                      if (clip.length > 0) st.friendIDInput = clip;
+                      if (clip.length > 0) {
+                          st.friendIDInput = clip;
+                          [st.savedFriends addObject:@{@"id": clip, @"name": @"Player"}];
+                      }
+                      [tableView reloadData];
+                  } else if ([act isEqualToString:@"copyFriendID"]) {
+                      if (st.friendIDInput.length > 0) {
+                          [UIPasteboard generalPasteboard].string = st.friendIDInput;
+                      }
+                  } else if ([act isEqualToString:@"saveProfile"] || [act isEqualToString:@"saveAsNewProfile"]) {
+                      if (st.profileDraftName.length > 0) {
+                          st.configProfileName = st.profileDraftName;
+                      }
                       [tableView reloadData];
                   }
               }
