@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-dylib:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,6 +33,7 @@ jobs:
             -framework Security \
             -framework AVFoundation \
             -framework CFNetwork \
+            -framework MediaPlayer \
             -lobjc \
             src/AriosMenuKey-3.mm \
             -o AR.dylib
