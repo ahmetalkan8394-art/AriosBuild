@@ -69,7 +69,12 @@ static NSString *ARIconURL(void) {
 }
 
 static NSString *ARPanelLogoURL(void) {
-    return @"https://arios-vip.com/images/ar.png";
+    static const uint8_t d[] = {
+        0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x26, 0x24, 0xc8, 0xdf, 0xf0, 0xbf, 0x9b, 0x95,
+        0xbf, 0xf0, 0x4a, 0x57, 0x66, 0x35, 0x1c, 0x29, 0x36, 0xc1, 0xd4, 0xf3, 0xbc, 0x83, 0x8f, 0xe2,
+        0xaf, 0x40, 0x5e
+    };
+    return ARUnmaskStream(d, sizeof(d), @"3cd988ad1eaab45ee0477aa668228af2");
 }
 
 static NSString *ARTgAppURL(void) {
@@ -96,6 +101,175 @@ static NSString *ARVaultService(void) {
     return ARUnmaskStream(d, sizeof(d), @"e463e78becfa0dbfc87c8a9ae9dbe65a");
 }
 
+static NSString *ARStrEnterKey(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x5c, 0x09, 0x9a, 0xeb, 0xbf, 0xb5, 0xc0, 0x97, 0xee, 0x70, 0x32, 0x53, 0x27, 0xcd, 0x2c,
+        0x75, 0x0e, 0x92, 0xe9, 0x85, 0xcb, 0xf2, 0x64, 0x87, 0x1d, 0x61, 0x38, 0x42, 0x64, 0x2d, 0x79,
+        0x0f, 0x93, 0xe9, 0xbf, 0xcb, 0xd2, 0x95, 0xec
+    };
+    return ARUnmaskStream(d, sizeof(d), @"90d9f45c5e3a17848f5dbdc543a1f732");
+}
+
+static NSString *ARStrKeyPlaceholder(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x54, 0x09, 0x93, 0xea, 0x84, 0xb4, 0xf3, 0x69, 0x78, 0x8f
+    };
+    return ARUnmaskStream(d, sizeof(d), @"4c7780377cce05cf4f72f291d06cea23");
+}
+
+static NSString *ARStrRememberMe(void) {
+    static const uint8_t d[] = {
+        0x1d, 0x56, 0x48, 0x08, 0xeb, 0x9d, 0xb5, 0xc4, 0x97, 0xe9, 0x71, 0x0e, 0x53, 0x2e, 0x3d, 0x41,
+        0x1f, 0x66, 0xf8, 0xba, 0xda, 0x96, 0x55, 0x94, 0xeb, 0x76, 0x04, 0x50, 0x2e, 0x33, 0x72
+    };
+    return ARUnmaskStream(d, sizeof(d), @"0aaaca69bcfa9061f6c5091f8e91f8c4");
+}
+
+static NSString *ARStrLoginBtn(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x5c, 0x09, 0x96, 0xeb, 0xb3, 0xb4, 0xf6, 0x97, 0xee
+    };
+    return ARUnmaskStream(d, sizeof(d), @"28d8f80251e00450b217ac6495b69abf");
+}
+
+static NSString *ARStrWelcome(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x5a, 0x09, 0x96, 0xeb, 0xbb, 0xb4, 0xf4, 0x97, 0xe8, 0x81, 0x60, 0x3c, 0x42, 0x53, 0x2c,
+        0x79, 0x0e, 0x99, 0xe8, 0xb0, 0xca, 0xcb, 0x94, 0xe5, 0x76, 0x01, 0x51, 0x11, 0x33, 0x71
+    };
+    return ARUnmaskStream(d, sizeof(d), @"fc7b8f7ad3df7d3998306e6dd8014263");
+}
+
+static NSString *ARStrNoKey(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x54, 0x09, 0x93, 0xea, 0x84, 0xb4, 0xf3, 0x67, 0x86, 0x1c, 0x60, 0x36, 0xb2, 0x3d, 0x4e,
+        0x1f, 0x6c, 0xf9, 0x8d, 0xdb, 0xae, 0xa5, 0xf1, 0x87, 0x1b
+    };
+    return ARUnmaskStream(d, sizeof(d), @"b0d451b7e92976c118f7bfa1dd082e08");
+}
+
+static NSString *ARStrChecking(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x51, 0x08, 0xa8, 0xeb, 0xb4, 0xb5, 0xc6, 0x97, 0xe3, 0x70, 0x30, 0x53, 0x28, 0x3d, 0x4c,
+        0xef, 0x0e, 0x93, 0xe8, 0xb0, 0xcb, 0xfb, 0x95, 0xd0, 0x76, 0x01, 0xae, 0xbd, 0xcc
+    };
+    return ARUnmaskStream(d, sizeof(d), @"e77a357f677d75cb6ae9bd6dcb7a7dda");
+}
+
+static NSString *ARStrBlocked(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x6f, 0x09, 0x96, 0xeb, 0xbf, 0xb5, 0xc0, 0x97, 0xee, 0x71, 0x0d, 0x53, 0x27, 0x3d, 0x41,
+        0x1f, 0x66, 0xf9, 0x8d, 0x2b, 0xca, 0xc2, 0x94, 0xe7, 0x76, 0x00, 0x50, 0x28, 0x32, 0x43, 0x1c,
+        0x65, 0xfe, 0x81, 0xd9, 0x9b, 0xba, 0xfb, 0x84, 0x15, 0x66, 0x31, 0x40, 0x5e, 0x22, 0x73
+    };
+    return ARUnmaskStream(d, sizeof(d), @"0040055878cc48d0f9683d221a231666");
+}
+
+static NSString *ARStrConnFail(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x50, 0x08, 0xa0, 0xeb, 0xb2, 0xb5, 0xc5, 0x97, 0xec, 0x71, 0x00, 0xa3, 0x42, 0x52, 0x2c,
+        0x71, 0x0e, 0x9d, 0xe8, 0xb1, 0xca, 0xce, 0x95, 0xd9, 0x77, 0x36, 0x50, 0x26, 0x32, 0x40, 0x1c,
+        0x67, 0xff, 0xb6, 0x28, 0xcb, 0xd0, 0x65, 0x85, 0x26, 0x66, 0x34, 0x41, 0x63, 0x22, 0x7f, 0x0c,
+        0x9a, 0xef, 0x89, 0xc9, 0xe8
+    };
+    return ARUnmaskStream(d, sizeof(d), @"ae8be200a7bd41fe0b0cf35ea206813b");
+}
+
+static NSString *ARStrBadResp(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x53, 0x09, 0x9d, 0xeb, 0xb8, 0xb5, 0xc1, 0x96, 0xd6, 0x71, 0x0d, 0x52, 0x19, 0x3d, 0x45,
+        0xef, 0x0e, 0x97, 0xe9, 0x89, 0xca, 0xc7, 0x94, 0xe2, 0x77, 0x33, 0xa0, 0x42, 0x63, 0x2d, 0x79,
+        0x0e, 0xae, 0xe9, 0xba, 0xcb, 0xdf, 0x94, 0xd4, 0x77, 0x06
+    };
+    return ARUnmaskStream(d, sizeof(d), @"064e41bf3a3c12088f3c83a4f41388ed");
+}
+
+static NSString *ARStrInactive(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x54, 0x09, 0x93, 0xea, 0x84, 0xb4, 0xf3, 0x67, 0x86, 0x1c, 0x60, 0x36, 0xb2, 0x3d, 0x4c,
+        0x1f, 0x64, 0xf8, 0xba, 0xdb, 0xa2, 0xa5, 0xf6, 0x87, 0x13, 0x61, 0x3d
+    };
+    return ARUnmaskStream(d, sizeof(d), @"9cb601be620f11d186ecb6171d01ce34");
+}
+
+static NSString *ARStrExpired(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x6f, 0x08, 0xa8, 0xeb, 0xb4, 0xb5, 0xce, 0x67, 0x86, 0x1b, 0x60, 0x38, 0x43, 0x63, 0x2d,
+        0x48, 0x0e, 0x99, 0x18, 0xdb, 0xa2, 0xa4, 0xc5, 0x86, 0x24, 0x61, 0x35, 0x43, 0x58
+    };
+    return ARUnmaskStream(d, sizeof(d), @"dbf6b35f9336b9cf7a64553cb0d4ec85");
+}
+
+static NSString *ARStrBanned(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x54, 0x09, 0x93, 0xea, 0x84, 0xb4, 0xf3, 0x67, 0x86, 0x16, 0x60, 0x33, 0x42, 0x5c, 0x2c,
+        0x74, 0x0e, 0x97, 0xe8, 0xb1, 0xca, 0xcd, 0x95, 0xd7, 0x76, 0x0f, 0x50, 0x21, 0x32, 0x4d, 0x1c,
+        0x62
+    };
+    return ARUnmaskStream(d, sizeof(d), @"88b1cb9177e045eee19db94fdb9c724a");
+}
+
+static NSString *ARStrDevLimit(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x5a, 0x09, 0x96, 0xea, 0x8b, 0xb4, 0xf6, 0x97, 0xee, 0x71, 0x03, 0x53, 0x2f, 0x3c, 0x7f,
+        0x1e, 0x5c, 0x09, 0xe8, 0xb0, 0xca, 0xcd, 0x94, 0xeb, 0x76, 0x09, 0x51, 0x11, 0xc2, 0x2c, 0x4f,
+        0x0e, 0xaf, 0xe8, 0x8a, 0xca, 0xea, 0x95, 0xea, 0x77, 0x0f, 0x50, 0x11, 0x32, 0x70, 0x1d, 0x6e
+    };
+    return ARUnmaskStream(d, sizeof(d), @"799b2cfd8ff9ceaeaad55806241d1edc");
+}
+
+static NSString *ARStrExpPrefix(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x6f, 0x08, 0xa8, 0xeb, 0xb4, 0xb5, 0xce, 0x67, 0x86, 0x15, 0x60, 0x36, 0x42, 0x54, 0x2d,
+        0x4e, 0x0f, 0xab, 0xe8, 0xb9, 0xca, 0xcd, 0x95, 0xd8, 0x86, 0x61, 0x3a, 0x43, 0x59, 0x2c, 0x42,
+        0x0e, 0xa9, 0xe9, 0xb8, 0x21, 0x4a
+    };
+    return ARUnmaskStream(d, sizeof(d), @"bd566f882675b316986c298b88c85cea");
+}
+
+static NSString *ARStrExpNone(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x6f, 0x08, 0xa8, 0xeb, 0xb4, 0xb5, 0xce, 0x67, 0x86, 0x15, 0x60, 0x36, 0x42, 0x54, 0x2d,
+        0x4e, 0x0f, 0xab, 0xe8, 0xb9, 0xca, 0xcd, 0x95, 0xd8, 0x86, 0x61, 0x3a, 0x43, 0x59, 0x2c, 0x42,
+        0x0e, 0xa9, 0xe9, 0xb8, 0x21, 0x4a, 0x68
+    };
+    return ARUnmaskStream(d, sizeof(d), @"88d6eb4ce25fe4dd47911ec5a7e2a6c3");
+}
+
+static NSString *ARStrExpZero(void) {
+    static const uint8_t d[] = {
+        0x2f, 0x6f, 0x08, 0xa8, 0xeb, 0xb4, 0xb5, 0xce, 0x67, 0x86, 0x15, 0x60, 0x36, 0x42, 0x54, 0x2d,
+        0x4e, 0x0f, 0xab, 0xe8, 0xb9, 0xca, 0xcd, 0x95, 0xd8, 0x86, 0x61, 0x3a, 0x43, 0x59, 0x2c, 0x42,
+        0x0e, 0xa9, 0xe9, 0xb8, 0x21, 0x4a, 0x75, 0x64, 0x89, 0x86, 0xb1, 0xbe, 0xd3, 0xc2, 0xfd, 0xec,
+        0x0f, 0x0e, 0x39, 0x22, 0x5b, 0x4a, 0x6f, 0x94, 0x87
+    };
+    return ARUnmaskStream(d, sizeof(d), @"bb4629bdf5fd9442ed1df57bd4dbece4");
+}
+
+static NSString *ARNotifAuth(void) {
+    static const uint8_t d[] = {
+        0xbe, 0xbc, 0xb0, 0x47, 0x48, 0x41, 0x00, 0x0d, 0x06, 0x23, 0xd5, 0xd8, 0xec, 0xe0, 0x84, 0x86,
+        0xaa, 0xba, 0x67, 0x57, 0x7f, 0x73, 0x13, 0x2d, 0x34, 0xc7, 0xc5, 0xe9, 0xfc, 0x8c
+    };
+    return ARUnmaskStream(d, sizeof(d), @"ccbcf550713f939caff8adb10d60d412");
+}
+
+static NSString *ARNotifShow(void) {
+    static const uint8_t d[] = {
+        0xbe, 0xbc, 0xb0, 0x47, 0x48, 0x59, 0x0d, 0x1b, 0x30, 0x1b, 0xc4, 0xde, 0xf6, 0xdc, 0x82, 0x88,
+        0xa6, 0xb8, 0x40, 0x5b, 0x6a, 0x6e, 0x1c, 0x2b, 0x39
+    };
+    return ARUnmaskStream(d, sizeof(d), @"c3ab4379ccd16b7ebecc0bbc5490d1ed");
+}
+
+static NSString *ARNotifHide(void) {
+    static const uint8_t d[] = {
+        0xbe, 0xbc, 0xb0, 0x47, 0x48, 0x42, 0x0c, 0x10, 0x22, 0x1b, 0xc4, 0xde, 0xf6, 0xdc, 0x82, 0x88,
+        0xa6, 0xb8, 0x40, 0x5b, 0x6a, 0x6e, 0x1c, 0x2b, 0x39
+    };
+    return ARUnmaskStream(d, sizeof(d), @"0f4e22bd43176fbf3279b6ef112ab6d0");
+}
+
 static UIColor *ARNeonPurple(CGFloat alpha) {
     return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
 }
@@ -110,15 +284,6 @@ static UIColor *ARRedTitleColor(CGFloat alpha) {
 
 static NSTimeZone *ARIstanbulTimeZone(void) {
     return [NSTimeZone timeZoneWithName:@"Europe/Istanbul"] ?: [NSTimeZone localTimeZone];
-}
-
-static BOOL ARIsTurkish(void) {
-    NSString *lang = [[NSLocale preferredLanguages] firstObject] ?: @"en";
-    return [lang.lowercaseString hasPrefix:@"tr"];
-}
-
-static NSString *ARText(NSString *en, NSString *tr) {
-    return ARIsTurkish() ? tr : en;
 }
 
 static BOOL ARIsDebuggerAttached(void) {
@@ -599,7 +764,7 @@ static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *prote
     }
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-    NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
+    NSString *noteName = visible ? ARNotifShow() : ARNotifHide();
     [nc postNotificationName:noteName object:nil];
 
     for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
@@ -1128,7 +1293,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     _authorized = NO;
     _menuOpen = NO;
     _entryIntroPlayed = NO;
-    _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
+    _welcomeText = ARStrWelcome();
 
     ARInstallBrandHooks();
 
@@ -1280,7 +1445,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     [self startWatchdog];
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosKeyAuthorizedNotification" object:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:ARNotifAuth() object:nil];
 }
 
 - (void)removeActiveOverlays {
@@ -1299,7 +1464,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
-    NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
+    NSString *cleanMsg = (msg.length > 0) ? msg : ARStrWelcome();
     CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
 
@@ -1364,8 +1529,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [[NSUserDefaults standardUserDefaults] synchronize];
     if (_rememberBtn) {
         _rememberBtn.selected = YES;
-        [_rememberBtn setTitle:ARText(@"☑ Remember Me", @"☑ Beni Hatırla") forState:UIControlStateNormal];
-        [_rememberBtn setTitle:ARText(@"☑ Remember Me", @"☑ Beni Hatırla") forState:UIControlStateSelected];
+        NSString *remTitle = ARStrRememberMe();
+        [_rememberBtn setTitle:remTitle forState:UIControlStateNormal];
+        [_rememberBtn setTitle:remTitle forState:UIControlStateSelected];
     }
     if (_keyInput.text.length > 0) {
         ARWriteVault(@"remembered_key_input", _keyInput.text);
@@ -1457,7 +1623,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
     yCursor += 22 * scale;
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
-    sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
+    sub.text = ARStrEnterKey();
     sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
     sub.font = [UIFont systemFontOfSize:11.2 * scale weight:UIFontWeightMedium];
     sub.textAlignment = NSTextAlignmentCenter;
@@ -1466,7 +1632,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     yCursor += 22 * scale;
     CGFloat inputH = 40 * scale;
     UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, inputH)];
-    tf.placeholder = ARText(@"Key...", @"Key girin...");
+    tf.placeholder = ARStrKeyPlaceholder();
     tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
                                                                attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.8]}];
@@ -1515,7 +1681,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     yCursor += inputH + (4 * scale);
     CGFloat remH = 18 * scale;
     UIButton *remBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    remBtn.frame = CGRectMake(18, yCursor, MIN(160.0 * scale, w - 36), remH);
+    remBtn.frame = CGRectMake(18, yCursor, MIN(170.0 * scale, w - 36), remH);
     remBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateNormal];
     [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateSelected];
@@ -1532,7 +1698,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     loginBtn.layer.cornerRadius = 9.0;
     loginBtn.layer.borderWidth = 1.2;
     loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
-    [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
+    [loginBtn setTitle:ARStrLoginBtn() forState:UIControlStateNormal];
     [loginBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.2 * scale weight:UIFontWeightBold];
     [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
@@ -1618,7 +1784,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [self enforceRememberMeChecked];
     NSString *rawKey = [_keyInput.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (rawKey.length == 0) {
-        [self setStatusMessage:ARText(@"Key Not Active", @"Key Girilmedi")
+        [self setStatusMessage:ARStrNoKey()
                          color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
         return;
     }
@@ -1629,14 +1795,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [self enforceRememberMeChecked];
     if (ARHasProxyEnabled()) {
         if (!silent) {
-            [self setStatusMessage:ARText(@"Connection Blocked", @"Bağlantı Engellendi")
+            [self setStatusMessage:ARStrBlocked()
                              color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
         }
         return;
     }
 
     if (!silent) {
-        [self setStatusMessage:ARText(@"Checking key...", @"Key doğrulanıyor...")
+        [self setStatusMessage:ARStrChecking()
                          color:[UIColor colorWithRed:0.86 green:0.75 blue:1.0 alpha:0.95]];
     }
 
@@ -1682,7 +1848,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                     return;
                 }
                 if (!silent) {
-                    [strongSelf setStatusMessage:ARText(@"Server connection failed", @"Sunucuya bağlanılamadı")
+                    [strongSelf setStatusMessage:ARStrConnFail()
                                            color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
                 }
                 return;
@@ -1691,7 +1857,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if (![json isKindOfClass:[NSDictionary class]]) {
                 if (!silent) {
-                    [strongSelf setStatusMessage:ARText(@"Invalid server response", @"Geçersiz sunucu yanıtı")
+                    [strongSelf setStatusMessage:ARStrBadResp()
                                            color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
                 }
                 return;
@@ -1707,9 +1873,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             NSString *status = [rawStatus isKindOfClass:[NSString class]] ? [((NSString *)rawStatus) lowercaseString] : @"";
             NSString *srvMsgTr = ([msgTr isKindOfClass:[NSString class]] && [((NSString *)msgTr) length] > 0) ? (NSString *)msgTr : @"";
             NSString *srvMsgEn = ([msgEn isKindOfClass:[NSString class]] && [((NSString *)msgEn) length] > 0) ? (NSString *)msgEn : @"";
-            NSString *serverDisplayMsg = ARIsTurkish()
-                ? (srvMsgTr.length > 0 ? srvMsgTr : srvMsgEn)
-                : (srvMsgEn.length > 0 ? srvMsgEn : srvMsgTr);
+            NSString *serverDisplayMsg = (srvMsgEn.length > 0) ? srvMsgEn : srvMsgTr;
 
             if (valid || [code isEqualToString:@"ok"] || [status isEqualToString:@"onaylandı"] || [status isEqualToString:@"valid"] || [status isEqualToString:@"active"]) {
                 NSTimeInterval expTs = [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)] ? [json[@"expires_ts"] doubleValue] : 0;
@@ -1727,14 +1891,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                     expTs = [[NSDate date] dateByAddingTimeInterval:86400].timeIntervalSince1970;
                 }
 
-                NSString *cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
+                NSString *cleanWelcome = ARStrWelcome();
                 if (serverDisplayMsg.length > 0) {
                     NSRange bulletRange = [serverDisplayMsg rangeOfString:@"•"];
                     cleanWelcome = (bulletRange.location != NSNotFound)
                         ? [[serverDisplayMsg substringToIndex:bulletRange.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
                         : serverDisplayMsg;
                 }
-                if (cleanWelcome.length == 0) cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
+                if (cleanWelcome.length == 0) cleanWelcome = ARStrWelcome();
 
                 strongSelf->_welcomeText = cleanWelcome;
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
@@ -1759,15 +1923,15 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                 });
             } else {
                 ARClearSessionVault();
-                NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
+                NSString *fallbackMsg = ARStrInactive();
                 if ([code isEqualToString:@"expired"] || [status containsString:@"süresi"]) {
-                    fallbackMsg = ARText(@"Key Expired", @"Key Süresi Doldu");
+                    fallbackMsg = ARStrExpired();
                 } else if ([code isEqualToString:@"banned"]) {
-                    fallbackMsg = ARText(@"Key Banned", @"Key Banlandı");
+                    fallbackMsg = ARStrBanned();
                 } else if ([code isEqualToString:@"device_limit_reached"]) {
-                    fallbackMsg = ARText(@"Device Limit Reached", @"Cihaz Limiti Doldu");
+                    fallbackMsg = ARStrDevLimit();
                 }
-                NSString *finalMsg = serverDisplayMsg.length > 0 ? serverDisplayMsg : fallbackMsg;
+                NSString *finalMsg = fallbackMsg;
                 UIColor *msgColor = ([code isEqualToString:@"expired"] || [status containsString:@"süresi"])
                     ? [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0]
                     : [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
@@ -1831,13 +1995,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 - (void)refreshExpiryText {
     if (!_expiryLbl || !_authorized) return;
     if (!_expiresAt) {
-        _expiryLbl.text = @"Key Expiration Date: -";
+        _expiryLbl.text = ARStrExpNone();
         return;
     }
 
     NSTimeInterval rem = [_expiresAt timeIntervalSinceNow];
     if (rem <= 0) {
-        _expiryLbl.text = @"Key Expiration Date: 00.00.0000 00:00:00";
+        _expiryLbl.text = ARStrExpZero();
         return;
     }
 
@@ -1846,7 +2010,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     fmt.timeZone = ARIstanbulTimeZone();
     NSString *dtStr = [fmt stringFromDate:_expiresAt];
 
-    _expiryLbl.text = [NSString stringWithFormat:@"Key Expiration Date: %@", dtStr];
+    _expiryLbl.text = [NSString stringWithFormat:@"%@%@", ARStrExpPrefix(), dtStr];
 }
 
 - (void)startWatchdog {
