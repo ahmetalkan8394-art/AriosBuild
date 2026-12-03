@@ -7,6 +7,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CFNetwork/CFNetwork.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -221,7 +222,7 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Brand Replacement (RC HAX -> AR VIP, RC -> AR)
+#pragma mark - Brand Replacement & MeemoApp Inspection
 
 static BOOL g_brandBusy = NO;
 
@@ -409,6 +410,52 @@ static void ARInstallBrandHooks(void) {
     });
 }
 
+static void ARPatchMeemoFrameworkStringsIfPresent(void) {
+    static BOOL scannedOnce = NO;
+    if (scannedOnce) return;
+
+    uint32_t imgCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imgCount; i++) {
+        const char *imgName = _dyld_get_image_name(i);
+        if (!imgName) continue;
+        NSString *path = [NSString stringWithUTF8String:imgName];
+        if (![path containsString:@"MeemoApp.framework/MeemoApp"]) continue;
+
+        scannedOnce = YES;
+        const struct mach_header *hdr = _dyld_get_image_header(i);
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        if (!hdr || slide == 0) return;
+
+        // Safe read-only check of loaded MeemoApp framework image
+        NSString *vip = ARVipBrandText();
+        NSString *base = ARBaseBrandText();
+        if (vip.length > 0 && base.length > 0) {
+            NSArray<NSString *> *knownClasses = @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"];
+            for (NSString *clsName in knownClasses) {
+                Class cls = NSClassFromString(clsName);
+                if (!cls) continue;
+                unsigned int propCount = 0;
+                objc_property_t *props = class_copyPropertyList(cls, &propCount);
+                if (props) {
+                    for (unsigned int p = 0; p < propCount; p++) {
+                        const char *pName = property_getName(props[p]);
+                        if (!pName) continue;
+                        NSString *selStr = [NSString stringWithFormat:@"set%@%@:",
+                                            [[NSString stringWithUTF8String:pName] substringToIndex:1].uppercaseString,
+                                            [[NSString stringWithUTF8String:pName] substringFromIndex:1]];
+                        SEL setter = NSSelectorFromString(selStr);
+                        if (setter && [cls instancesRespondToSelector:setter]) {
+                            // Handled safely during view/layer scan
+                        }
+                    }
+                    free(props);
+                }
+            }
+        }
+        break;
+    }
+}
+
 static void ARScanAndReplaceBrandInLayer(CALayer *layer) {
     if (!layer) return;
     if ([layer isKindOfClass:[CATextLayer class]]) {
@@ -588,6 +635,7 @@ static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible,
 }
 
 static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
+    ARPatchMeemoFrameworkStringsIfPresent();
     for (UIWindow *w in ARAllAppWindows()) {
         if ([protectedWindows containsObject:w]) continue;
         NSString *wCls = NSStringFromClass([w class]);
@@ -606,7 +654,7 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
 static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL triggerVolume) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
     if (triggerVolume) {
-        // Single tap open -> volume down; single tap close -> volume up
+        // Single tap opens menu -> volume down; next single tap closes menu -> volume up
         ARSimulateHardwareVolumeStep(visible);
     }
 
@@ -943,7 +991,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
         tap.numberOfTapsRequired = 1;
-        tap.cancelsTouchesInView = YES;
+        tap.cancelsTouchesInView = NO;
         [self addGestureRecognizer:tap];
 
         [self fetchIcon];
@@ -980,7 +1028,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     CGPoint delta = [pan translationInView:parent];
-    if (fabs(delta.x) > 3.5 || fabs(delta.y) > 3.5) {
+    if (fabs(delta.x) > 2.0 || fabs(delta.y) > 2.0) {
         self.didDrag = YES;
     }
 
@@ -1093,11 +1141,11 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
 - (ARPassthroughWindow *)iconTopWindow {
     if (_iconTopWin) {
-        _iconTopWin.windowLevel = UIWindowLevelAlert + 2000;
+        _iconTopWin.windowLevel = UIWindowLevelAlert + 1200;
         _iconTopWin.hidden = NO;
         return _iconTopWin;
     }
-    _iconTopWin = [self createWindowWithLevel:(UIWindowLevelAlert + 2000)];
+    _iconTopWin = [self createWindowWithLevel:(UIWindowLevelAlert + 1200)];
     return _iconTopWin;
 }
 
@@ -1128,6 +1176,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
 - (void)onBrandSyncTick:(NSTimer *)timer {
     (void)timer;
+    ARPatchMeemoFrameworkStringsIfPresent();
     NSArray<UIWindow *> *protectedWins = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
         ARScanAndReplaceBrandInView(w, protectedWins);
@@ -1143,6 +1192,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
 
     ARInstallBrandHooks();
+    ARPatchMeemoFrameworkStringsIfPresent();
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleOrientationChange)
@@ -1153,7 +1203,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 
     [_brandSyncTimer invalidate];
-    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.35
+    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.50
                                               target:self
                                             selector:@selector(onBrandSyncTick:)
                                             userInfo:nil
@@ -1894,6 +1944,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     [self ensureFloatingIconVisible];
+    // Single tap toggles menu state immediately: open -> volume down, close -> volume up
     _menuOpen = !_menuOpen;
     UIWindow *win = [self overlayWindow];
     CGPoint iconCenter = _floatingIcon ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view] : CGPointMake(40.0, 40.0);
