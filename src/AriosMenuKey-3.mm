@@ -15,6 +15,7 @@ extern "C" {
 #include <sys/sysctl.h>
 #include <sys/proc.h>
 #include <unistd.h>
+#include <dlfcn.h>
 }
 
 #pragma mark - 1. Hash5 & Stream Masking
@@ -23,7 +24,10 @@ static NSString *ARMD5Hex(NSString *input) {
     const char *cStr = [input UTF8String];
     if (!cStr) return @"";
     unsigned char digest[CC_MD5_DIGEST_LENGTH];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     CC_MD5(cStr, (CC_LONG)strlen(cStr), digest);
+#pragma clang diagnostic pop
     NSMutableString *out = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
     for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) {
         [out appendFormat:@"%02x", digest[i]];
@@ -106,19 +110,22 @@ static BOOL ARIsDebuggerAttached(void) {
 }
 
 static BOOL ARHasProxyEnabled(void) {
-    NSDictionary *proxySettings = CFBridgingRelease(CFNetworkCopySystemProxySettings());
-    if (!proxySettings) return NO;
+    CFDictionaryRef cfDict = CFNetworkCopySystemProxySettings();
+    if (!cfDict) return NO;
+    NSDictionary *proxySettings = CFBridgingRelease(cfDict);
+    if (![proxySettings isKindOfClass:[NSDictionary class]]) return NO;
     return ([proxySettings[@"HTTPEnable"] boolValue] || [proxySettings[@"HTTPSEnable"] boolValue]);
 }
 
 static NSString *ARReadVault(NSString *key) {
     NSString *srv = ARVaultService();
-    if (srv.length == 0) return nil;
+    if (srv.length == 0 || key.length == 0) return nil;
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: srv,
         (__bridge id)kSecAttrAccount: ARHash5(key),
-        (__bridge id)kSecReturnData: @YES
+        (__bridge id)kSecReturnData: @YES,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
     };
     CFTypeRef outRef = NULL;
     if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &outRef) == errSecSuccess && outRef) {
@@ -131,9 +138,11 @@ static NSString *ARReadVault(NSString *key) {
 
 static void ARWriteVault(NSString *key, NSString *val) {
     NSString *srv = ARVaultService();
-    if (!val || srv.length == 0) return;
+    if (!val || srv.length == 0 || key.length == 0) return;
     NSString *acc = ARHash5(key);
     NSData *data = [val dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return;
+
     NSDictionary *delQ = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: srv,
@@ -356,15 +365,21 @@ static NSArray<UIWindow *> *ARAllAppWindows(void) {
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return wins;
     if (@available(iOS 13.0, *)) {
-        for (UIWindowScene *sc in app.connectedScenes) {
-            for (UIWindow *w in sc.windows) {
-                if (w && ![wins containsObject:w]) [wins addObject:w];
+        for (UIScene *sc in app.connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                UIWindowScene *wsc = (UIWindowScene *)sc;
+                for (UIWindow *w in wsc.windows) {
+                    if (w && ![wins containsObject:w]) [wins addObject:w];
+                }
             }
         }
     }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     for (UIWindow *w in app.windows) {
         if (w && ![wins containsObject:w]) [wins addObject:w];
     }
+#pragma clang diagnostic pop
     return wins;
 }
 
@@ -372,8 +387,9 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     if (!view || protectedWindows.count == 0) return NO;
     for (UIWindow *pw in protectedWindows) {
         if (!pw) continue;
-        if (view == pw || view == pw.rootViewController.view) return YES;
-        if ([view isDescendantOfView:pw.rootViewController.view]) return YES;
+        UIView *rootV = pw.rootViewController.view;
+        if (view == pw || (rootV && view == rootV)) return YES;
+        if (rootV && [view isDescendantOfView:rootV]) return YES;
     }
     return NO;
 }
@@ -490,6 +506,14 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
         ? @[@"show", @"showMenu", @"open", @"openMenu", @"setMenuShow:", @"setShowMenu:", @"setIsShow:", @"setVisible:", @"toggleMenu"]
         : @[@"hide", @"hideMenu", @"close", @"closeMenu", @"dismiss"];
 
+    typedef void (*VoidMsgSend)(id, SEL);
+    typedef void (*BoolMsgSend)(id, SEL, BOOL);
+    typedef id (*IdMsgSend)(id, SEL);
+
+    VoidMsgSend sendVoid = (VoidMsgSend)objc_msgSend;
+    BoolMsgSend sendBool = (BoolMsgSend)objc_msgSend;
+    IdMsgSend sendId = (IdMsgSend)objc_msgSend;
+
     for (NSString *clsName in classCandidates) {
         Class cls = NSClassFromString(clsName);
         if (!cls) continue;
@@ -498,9 +522,9 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
             SEL s = NSSelectorFromString(selName);
             if ([cls respondsToSelector:s]) {
                 if ([selName hasSuffix:@":"]) {
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(cls, s, visible);
+                    sendBool(cls, s, visible);
                 } else {
-                    ((void (*)(id, SEL))objc_msgSend)(cls, s);
+                    sendVoid(cls, s);
                 }
             }
         }
@@ -508,16 +532,16 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
         for (NSString *fsName in factorySelectors) {
             SEL fs = NSSelectorFromString(fsName);
             if (![cls respondsToSelector:fs]) continue;
-            id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
+            id inst = sendId(cls, fs);
             if (!inst) continue;
 
             for (NSString *selName in openSelectors) {
                 SEL s = NSSelectorFromString(selName);
                 if ([inst respondsToSelector:s]) {
                     if ([selName hasSuffix:@":"]) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, s, visible);
+                        sendBool(inst, s, visible);
                     } else {
-                        ((void (*)(id, SEL))objc_msgSend)(inst, s);
+                        sendVoid(inst, s);
                     }
                 }
             }
@@ -530,20 +554,21 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
                                         [prop substringFromIndex:1]];
                 SEL setSel = NSSelectorFromString(setterName);
                 if ([inst respondsToSelector:setSel]) {
-                    ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, setSel, visible);
+                    sendBool(inst, setSel, visible);
                 }
             }
         }
     }
 
     // Global C sembolü veya ImGui bayrağı üzerinden tetikleme denemesi
+    typedef void (*CFuncVoid)(void);
     void *symOpen = dlsym(RTLD_DEFAULT, visible ? "ShowImGuiMenu" : "HideImGuiMenu");
     if (symOpen) {
-        ((void (*)(void))symOpen)();
+        ((CFuncVoid)symOpen)();
     }
     void *symToggle = dlsym(RTLD_DEFAULT, "ToggleImGuiMenu");
     if (symToggle && visible) {
-        ((void (*)(void))symToggle)();
+        ((CFuncVoid)symToggle)();
     }
 }
 
@@ -555,6 +580,8 @@ static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindo
         AVAudioSession *session = [AVAudioSession sharedInstance];
         [session setActive:YES error:nil];
         float targetVol = visible ? MIN(1.0f, session.outputVolume + 0.125f) : MAX(0.0f, session.outputVolume - 0.125f);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         MPVolumeView *volView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-1000, -1000, 10, 10)];
         volView.hidden = YES;
         for (UIView *v in volView.subviews) {
@@ -565,13 +592,15 @@ static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindo
                 break;
             }
         }
+#pragma clang diagnostic pop
     });
 
     [[NSNotificationCenter defaultCenter] postNotificationName:(visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification")
                                                         object:nil];
 
+    NSArray<UIWindow *> *safeProt = [protectedWindows copy];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        ARSetExternalModMenusVisible(visible, protectedWindows);
+        ARSetExternalModMenusVisible(visible, safeProt);
         ARInvokeImGuiAndMeemoMenu(visible);
     });
 }
@@ -685,8 +714,10 @@ static CGFloat ARScale(CGRect b) {
     [pan setTranslation:CGPointZero inView:parent];
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        __weak __typeof__(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            self->_didDrag = NO;
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
+            if (strongSelf) strongSelf->_didDrag = NO;
         });
     }
 }
@@ -735,16 +766,20 @@ static CGFloat ARScale(CGRect b) {
 - (ARPassthroughWindow *)makeWindowWithLevel:(UIWindowLevel)level {
     ARPassthroughWindow *w = nil;
     if (@available(iOS 13.0, *)) {
-        for (UIWindowScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            if (sc.activationState == UISceneActivationStateForegroundActive ||
-                sc.activationState == UISceneActivationStateForegroundInactive) {
-                w = [[ARPassthroughWindow alloc] initWithWindowScene:sc];
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]] &&
+                (sc.activationState == UISceneActivationStateForegroundActive ||
+                 sc.activationState == UISceneActivationStateForegroundInactive)) {
+                w = [[ARPassthroughWindow alloc] initWithWindowScene:(UIWindowScene *)sc];
                 break;
             }
         }
     }
     if (!w) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+#pragma clang diagnostic pop
     }
     w.windowLevel = level;
     w.backgroundColor = [UIColor clearColor];
@@ -793,10 +828,12 @@ static CGFloat ARScale(CGRect b) {
     NSString *full = [NSString stringWithFormat:@"%@%@&device_id=%@", ARWebLoginPageURL(), encKey, encDev];
     NSURL *url = [NSURL URLWithString:full];
     if (url) {
+        __weak __typeof__(self) weakSelf = self;
         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) {
             (void)ok;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                self->_redirecting = NO;
+                __strong __typeof__(weakSelf) strongSelf = weakSelf;
+                if (strongSelf) strongSelf->_redirecting = NO;
             });
         }];
     } else {
