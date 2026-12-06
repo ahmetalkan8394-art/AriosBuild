@@ -187,12 +187,7 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - 3. Forward Declarations & Instant Crack Blocker
-
-@class AriosMenuKeyManager;
-static NSArray<UIWindow *> *ARAllAppWindows(void);
-static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWindows);
-static void ARHideSublayersRecursive(CALayer *layer);
+#pragma mark - 3. Brand Replacement & Safe Crack Blocker
 
 static BOOL g_brandBusy = NO;
 static NSURL *g_pendingCallbackURL = nil;
@@ -250,64 +245,39 @@ static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) 
     return mut;
 }
 
-static BOOL ARViewOrSubtreeContainsCrackText(UIView *view) {
-    if (!view) return NO;
-    if ([view isKindOfClass:[UILabel class]]) {
-        NSString *txt = [((UILabel *)view).text lowercaseString] ?: @"";
-        if ([txt containsString:@"crack"] || [txt containsString:@"fack"] || [txt containsString:@"fake"]) {
-            return YES;
-        }
-    }
-    if ([view isKindOfClass:[UIButton class]]) {
-        NSString *title = [[((UIButton *)view) titleForState:UIControlStateNormal] lowercaseString] ?: @"";
-        if ([title containsString:@"crack"] || [title containsString:@"fack"] || [title containsString:@"fake"]) {
-            return YES;
-        }
-    }
-    for (UIView *sub in view.subviews) {
-        if (ARViewOrSubtreeContainsCrackText(sub)) return YES;
-    }
-    return NO;
-}
-
-static BOOL ARIsFakeOrCrackIconView(UIView *view) {
-    if (!view) return NO;
+static BOOL ARViewHasCrackKeyword(UIView *view) {
+    if (!view || ![view isKindOfClass:[UIView class]]) return NO;
     NSString *cls = [NSStringFromClass([view class]) lowercaseString];
     if ([cls containsString:@"fack"] || [cls containsString:@"crack"] ||
-        [cls containsString:@"fake"] || [cls containsString:@"taphandler"] ||
-        [cls containsString:@"floaticon"] || [cls containsString:@"menuicon"] ||
+        [cls containsString:@"taphandler"] || [cls containsString:@"floaticon"] ||
         [cls containsString:@"imguiicon"] || [cls containsString:@"meemoicon"]) {
         return YES;
     }
-    if (ARViewOrSubtreeContainsCrackText(view)) {
-        return YES;
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *txt = [((UILabel *)view).text lowercaseString] ?: @"";
+        if ([txt containsString:@"crack"] || [txt containsString:@"fack"]) return YES;
     }
-    CGFloat w = view.frame.size.width;
-    CGFloat h = view.frame.size.height;
-    BOOL smallBadgeOrIcon = (w > 10.0 && w <= 165.0 && h > 10.0 && h <= 165.0);
-    if (smallBadgeOrIcon && ([view isKindOfClass:[UIImageView class]] || [view isKindOfClass:[UIButton class]] ||
-        [cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"] ||
-        [cls containsString:@"badge"] || [cls containsString:@"float"] || [cls containsString:@"view"])) {
-        if (view.window && view.window.windowLevel >= UIWindowLevelNormal) {
-            return YES;
-        }
+    if ([view isKindOfClass:[UIButton class]]) {
+        NSString *title = [[((UIButton *)view) titleForState:UIControlStateNormal] lowercaseString] ?: @"";
+        if ([title containsString:@"crack"] || [title containsString:@"fack"]) return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (ARViewHasCrackKeyword(sub)) return YES;
     }
     return NO;
 }
 
-static void ARKillViewImmediately(UIView *view) {
-    if (!view) return;
+static void ARHideCrackViewSafely(UIView *view) {
+    if (!view || ![view isKindOfClass:[UIView class]]) return;
     view.hidden = YES;
     view.alpha = 0.0;
     view.userInteractionEnabled = NO;
     if ([view isKindOfClass:[UIImageView class]]) {
         ((UIImageView *)view).image = nil;
     }
-    ARHideSublayersRecursive(view.layer);
-    [view removeFromSuperview];
 }
 
-#pragma mark - 4. Universal URL Callback & View Hooks
+#pragma mark - 4. Universal URL Callback & Safe View Hooks
 
 static NSURL *ARSanitizeExternalURL(NSURL *url) {
     if (!url) return url;
@@ -360,8 +330,8 @@ static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
     if (orig_UILabel_setText) {
         ((void (*)(id, SEL, NSString *))orig_UILabel_setText)(self, _cmd, updated);
     }
-    if (ARViewOrSubtreeContainsCrackText(self)) {
-        ARKillViewImmediately(self);
+    if (ARViewHasCrackKeyword(self)) {
+        ARHideCrackViewSafely(self);
     }
 }
 
@@ -371,8 +341,8 @@ static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttribut
     if (orig_UILabel_setAttributedText) {
         ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, updated);
     }
-    if (ARViewOrSubtreeContainsCrackText(self)) {
-        ARKillViewImmediately(self);
+    if (ARViewHasCrackKeyword(self)) {
+        ARHideCrackViewSafely(self);
     }
 }
 
@@ -382,28 +352,8 @@ static void hooked_UIButton_setTitle(UIButton *self, SEL _cmd, NSString *title, 
     if (orig_UIButton_setTitle) {
         ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, updated, state);
     }
-    if (ARViewOrSubtreeContainsCrackText(self)) {
-        ARKillViewImmediately(self);
-    }
-}
-
-static IMP orig_UIView_addSubview = NULL;
-static void hooked_UIView_addSubview(UIView *self, SEL _cmd, UIView *view) {
-    if (orig_UIView_addSubview) {
-        ((void (*)(id, SEL, UIView *))orig_UIView_addSubview)(self, _cmd, view);
-    }
-    if (view && ARIsFakeOrCrackIconView(view)) {
-        ARKillViewImmediately(view);
-    }
-}
-
-static IMP orig_UIView_layoutSubviews = NULL;
-static void hooked_UIView_layoutSubviews(UIView *self, SEL _cmd) {
-    if (orig_UIView_layoutSubviews) {
-        ((void (*)(id, SEL))orig_UIView_layoutSubviews)(self, _cmd);
-    }
-    if (ARIsFakeOrCrackIconView(self)) {
-        ARKillViewImmediately(self);
+    if (ARViewHasCrackKeyword(self)) {
+        ARHideCrackViewSafely(self);
     }
 }
 
@@ -450,7 +400,11 @@ static void hooked_UniversalSceneDelegate_openURLContexts(id self, SEL _cmd, UIS
     }
 }
 
-static void ARHookAllDelegatesInRuntime(void) {
+static void ARHookDelegatesOnce(void) {
+    static BOOL delegatesHooked = NO;
+    if (delegatesHooked) return;
+    delegatesHooked = YES;
+
     if (!g_origAppOpenURLMap) g_origAppOpenURLMap = [NSMutableDictionary dictionary];
     if (!g_origSceneOpenURLMap) g_origSceneOpenURLMap = [NSMutableDictionary dictionary];
 
@@ -519,19 +473,12 @@ static void ARInstallHooks(void) {
         Method m3 = class_getInstanceMethod([UIButton class], @selector(setTitle:forState:));
         if (m3) orig_UIButton_setTitle = method_setImplementation(m3, (IMP)hooked_UIButton_setTitle);
 
-        Method mAdd = class_getInstanceMethod([UIView class], @selector(addSubview:));
-        if (mAdd) orig_UIView_addSubview = method_setImplementation(mAdd, (IMP)hooked_UIView_addSubview);
-
-        Method mLay = class_getInstanceMethod([UIView class], @selector(layoutSubviews));
-        if (mLay) orig_UIView_layoutSubviews = method_setImplementation(mLay, (IMP)hooked_UIView_layoutSubviews);
-
         Method mOpen = class_getInstanceMethod([UIApplication class], @selector(openURL:options:completionHandler:));
         if (mOpen) orig_UIApplication_openURL_options_completion = method_setImplementation(mOpen, (IMP)hooked_UIApplication_openURL_options_completion);
     });
-    ARHookAllDelegatesInRuntime();
 }
 
-#pragma mark - 5. Fake Crack Removal & Deep External Menu Trigger
+#pragma mark - 5. Safe Crack Removal & Signature-Verified Menu Trigger
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
@@ -567,16 +514,6 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     return NO;
 }
 
-static void ARHideSublayersRecursive(CALayer *layer) {
-    if (!layer) return;
-    layer.hidden = YES;
-    layer.opacity = 0.0f;
-    layer.contents = nil;
-    for (CALayer *sub in layer.sublayers) {
-        ARHideSublayersRecursive(sub);
-    }
-}
-
 static BOOL ARIsExternalModMenuView(NSString *name) {
     if (name.length == 0) return NO;
     NSString *low = [name lowercaseString];
@@ -599,8 +536,8 @@ static void ARRemoveFakeAndCrackIconsInView(UIView *parentView, NSArray<UIWindow
     NSArray<UIView *> *subs = [parentView.subviews copy];
     for (UIView *sub in subs) {
         if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
-        if (ARIsFakeOrCrackIconView(sub)) {
-            ARKillViewImmediately(sub);
+        if (ARViewHasCrackKeyword(sub)) {
+            ARHideCrackViewSafely(sub);
             continue;
         }
         ARRemoveFakeAndCrackIconsInView(sub, protectedWindows);
@@ -640,6 +577,20 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
     }
 }
 
+static BOOL ARMethodTakesSingleBool(Method m) {
+    if (!m) return NO;
+    unsigned int argCount = method_getNumberOfArguments(m);
+    if (argCount != 3) return NO; // self, _cmd, bool
+    char argType[32] = {0};
+    method_getArgumentType(m, 2, argType, sizeof(argType));
+    return (argType[0] == _C_BOOL || argType[0] == _C_CHR || argType[0] == _C_INT);
+}
+
+static BOOL ARMethodTakesNoArgs(Method m) {
+    if (!m) return NO;
+    return (method_getNumberOfArguments(m) == 2);
+}
+
 static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
     typedef void (*VoidMsgSend)(id, SEL);
     typedef void (*BoolMsgSend)(id, SEL, BOOL);
@@ -649,55 +600,58 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
     BoolMsgSend sendBool = (BoolMsgSend)objc_msgSend;
     IdMsgSend sendId = (IdMsgSend)objc_msgSend;
 
+    NSArray<NSString *> *classCandidates = @[
+        @"MeemoApp", @"Meemo", @"ImGuiLoad", @"ImGuiMenu", @"ImGuiDrawView",
+        @"MenuManager", @"ModMenu", @"RCHaxMenu", @"RCHXMenu", @"ARVIPPMenu", @"VIPPMenu"
+    ];
     NSArray<NSString *> *factorySelectors = @[
         @"share", @"shared", @"sharedInstance", @"defaultInstance", @"instance", @"getInstance", @"sharedMenu"
     ];
     NSArray<NSString *> *openSelectors = visible
-        ? @[@"show", @"showMenu", @"open", @"openMenu", @"setMenuShow:", @"setShowMenu:", @"setIsShow:", @"setVisible:", @"toggleMenu", @"presentMenu", @"startMenu"]
+        ? @[@"show", @"showMenu", @"open", @"openMenu", @"setMenuShow:", @"setShowMenu:", @"setIsShow:", @"setVisible:", @"toggleMenu"]
         : @[@"hide", @"hideMenu", @"close", @"closeMenu", @"dismiss", @"setMenuShow:", @"setShowMenu:", @"setIsShow:", @"setVisible:"];
 
-    unsigned int classCount = 0;
-    Class *classes = objc_copyClassList(&classCount);
-    if (classes) {
-        for (unsigned int i = 0; i < classCount; i++) {
-            Class cls = classes[i];
-            NSString *clsName = NSStringFromClass(cls);
-            if (!clsName) continue;
-            BOOL looksLikeMenu = [clsName containsString:@"Menu"] || [clsName containsString:@"ImGui"] ||
-                                 [clsName containsString:@"Meemo"] || [clsName containsString:@"Mod"] ||
-                                 [clsName containsString:@"VIP"] || [clsName containsString:@"ESP"];
-            if (!looksLikeMenu) continue;
+    for (NSString *clsName in classCandidates) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+
+        for (NSString *selName in openSelectors) {
+            SEL s = NSSelectorFromString(selName);
+            Method cm = class_getClassMethod(cls, s);
+            if (cm) {
+                if ([selName hasSuffix:@":"] && ARMethodTakesSingleBool(cm)) {
+                    sendBool(cls, s, visible);
+                } else if (![selName hasSuffix:@":"] && ARMethodTakesNoArgs(cm)) {
+                    sendVoid(cls, s);
+                }
+            }
+        }
+
+        for (NSString *fsName in factorySelectors) {
+            SEL fs = NSSelectorFromString(fsName);
+            Method fm = class_getClassMethod(cls, fs);
+            if (!fm || !ARMethodTakesNoArgs(fm)) continue;
+            id inst = sendId(cls, fs);
+            if (!inst) continue;
 
             for (NSString *selName in openSelectors) {
                 SEL s = NSSelectorFromString(selName);
-                if ([cls respondsToSelector:s]) {
-                    if ([selName hasSuffix:@":"]) sendBool(cls, s, visible);
-                    else sendVoid(cls, s);
-                }
-            }
-
-            for (NSString *fsName in factorySelectors) {
-                SEL fs = NSSelectorFromString(fsName);
-                if (![cls respondsToSelector:fs]) continue;
-                id inst = sendId(cls, fs);
-                if (!inst) continue;
-
-                for (NSString *selName in openSelectors) {
-                    SEL s = NSSelectorFromString(selName);
-                    if ([inst respondsToSelector:s]) {
-                        if ([selName hasSuffix:@":"]) sendBool(inst, s, visible);
-                        else sendVoid(inst, s);
+                Method im = class_getInstanceMethod([inst class], s);
+                if (im) {
+                    if ([selName hasSuffix:@":"] && ARMethodTakesSingleBool(im)) {
+                        sendBool(inst, s, visible);
+                    } else if (![selName hasSuffix:@":"] && ARMethodTakesNoArgs(im)) {
+                        sendVoid(inst, s);
                     }
                 }
             }
         }
-        free(classes);
     }
 
     typedef void (*CFuncVoid)(void);
     NSArray<NSString *> *symNames = visible
-        ? @[@"ShowImGuiMenu", @"OpenImGuiMenu", @"ToggleImGuiMenu", @"show_menu", @"open_menu"]
-        : @[@"HideImGuiMenu", @"CloseImGuiMenu", @"hide_menu", @"close_menu"];
+        ? @[@"ShowImGuiMenu", @"OpenImGuiMenu", @"ToggleImGuiMenu"]
+        : @[@"HideImGuiMenu", @"CloseImGuiMenu"];
     for (NSString *sn in symNames) {
         void *sym = dlsym(RTLD_DEFAULT, [sn UTF8String]);
         if (sym) {
@@ -709,25 +663,6 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
 static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
     ARInvokeImGuiAndMeemoMenu(visible);
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        AVAudioSession *session = [AVAudioSession sharedInstance];
-        [session setActive:YES error:nil];
-        float targetVol = visible ? MIN(1.0f, session.outputVolume + 0.125f) : MAX(0.0f, session.outputVolume - 0.125f);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        MPVolumeView *volView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-1000, -1000, 10, 10)];
-        volView.hidden = YES;
-        for (UIView *v in volView.subviews) {
-            if ([v isKindOfClass:[UISlider class]]) {
-                UISlider *s = (UISlider *)v;
-                [s setValue:targetVol animated:NO];
-                [s sendActionsForControlEvents:UIControlEventValueChanged];
-                break;
-            }
-        }
-#pragma clang diagnostic pop
-    });
 
     [[NSNotificationCenter defaultCenter] postNotificationName:(visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification")
                                                         object:nil];
@@ -1302,7 +1237,7 @@ static CGFloat ARScale(CGRect b) {
 
 - (void)onAppBecameActive:(NSNotification *)note {
     (void)note;
-    ARHookAllDelegatesInRuntime();
+    ARHookDelegatesOnce();
     _redirecting = NO;
     if (!_started) return;
 
@@ -1330,8 +1265,6 @@ static CGFloat ARScale(CGRect b) {
 
 - (void)onGuardTick:(NSTimer *)t {
     (void)t;
-    ARHookAllDelegatesInRuntime();
-
     if (g_pendingCallbackURL) {
         NSURL *u = g_pendingCallbackURL;
         g_pendingCallbackURL = nil;
@@ -1368,6 +1301,7 @@ static CGFloat ARScale(CGRect b) {
     _started = YES;
 
     ARInstallHooks();
+    ARHookDelegatesOnce();
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onWebAuthCallback:)
@@ -1419,7 +1353,8 @@ static CGFloat ARScale(CGRect b) {
 __attribute__((constructor))
 static void AriosInit(void) {
     ARInstallHooks();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ARHookDelegatesOnce();
         [[AriosMenuKeyManager shared] startAfterLaunch];
     });
 }
