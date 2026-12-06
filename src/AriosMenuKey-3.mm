@@ -436,7 +436,6 @@ static BOOL ARIsFakeOrCrackIconView(UIView *view) {
     if (ARViewOrSubtreeContainsCrackText(view)) {
         return YES;
     }
-    // Kenarda veya ekranda duran küçük yüzen/yatay crack rozet veya ikon katmanlarını yakala
     CGFloat w = view.frame.size.width;
     CGFloat h = view.frame.size.height;
     BOOL smallBadgeOrIcon = (w > 10.0 && w <= 160.0 && h > 10.0 && h <= 160.0);
@@ -575,7 +574,6 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
                 }
             }
 
-            // Yaygın BOOL property isimleri: isShow, showMenu, menuOpen, isOpen, visible
             NSArray<NSString *> *boolProps = @[@"isShow", @"showMenu", @"menuOpen", @"isOpen", @"visible"];
             for (NSString *prop in boolProps) {
                 NSString *setterName = [NSString stringWithFormat:@"set%@%@:",
@@ -589,7 +587,6 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
         }
     }
 
-    // Global C sembolü veya ImGui bayrağı üzerinden tetikleme denemesi
     typedef void (*CFuncVoid)(void);
     void *symOpen = dlsym(RTLD_DEFAULT, visible ? "ShowImGuiMenu" : "HideImGuiMenu");
     if (symOpen) {
@@ -820,15 +817,27 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (ARPassthroughWindow *)overlayWindow {
-    if (!_overlayWin) _overlayWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 350)];
+    if (!_overlayWin) _overlayWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 4200)];
+    _overlayWin.windowLevel = (UIWindowLevelAlert + 4200);
     _overlayWin.hidden = NO;
     return _overlayWin;
 }
 
 - (ARPassthroughWindow *)iconTopWindow {
-    if (!_iconTopWin) _iconTopWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 1200)];
+    if (!_iconTopWin) _iconTopWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 5000)];
+    _iconTopWin.windowLevel = (UIWindowLevelAlert + 5000);
     _iconTopWin.hidden = NO;
     return _iconTopWin;
+}
+
+- (void)bringOwnWindowsToFront {
+    if (!_authorized) return;
+    UIWindow *ov = [self overlayWindow];
+    UIWindow *top = [self iconTopWindow];
+    [ov makeKeyAndVisible];
+    [top makeKeyAndVisible];
+    if (_expiryLbl) [ov.rootViewController.view bringSubviewToFront:_expiryLbl];
+    if (_arIcon) [top.rootViewController.view bringSubviewToFront:_arIcon];
 }
 
 - (void)hideAllUI {
@@ -847,6 +856,10 @@ static CGFloat ARScale(CGRect b) {
         _iconTopWin.hidden = YES;
         _iconTopWin.userInteractionEnabled = NO;
     }
+    if (_overlayWin) {
+        _overlayWin.hidden = YES;
+        _overlayWin.userInteractionEnabled = NO;
+    }
     ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 }
 
@@ -858,7 +871,10 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)openWebKeyPageWithPrefill:(NSString *)keyVal {
-    if (_authorized || [self hasValidSavedSession]) return;
+    if (_authorized || [self hasValidSavedSession]) {
+        [self activateActiveStateWithMenuOpen:YES];
+        return;
+    }
     if (_redirecting) return;
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -897,6 +913,8 @@ static CGFloat ARScale(CGRect b) {
     if (localValid) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
         [self activateActiveStateWithMenuOpen:openMenuOnSuccess];
+    } else {
+        _authorized = NO;
     }
 
     if (keyVal.length == 0) {
@@ -994,6 +1012,10 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)activateActiveStateWithMenuOpen:(BOOL)openMenu {
+    if (![self hasValidSavedSession] && !_expiresAt) {
+        [self hideAllUI];
+        return;
+    }
     _authorized = YES;
     _redirecting = NO;
     _menuOpen = openMenu;
@@ -1003,6 +1025,7 @@ static CGFloat ARScale(CGRect b) {
 
     ARTriggerMenuState(_menuOpen, [self protectedWindows]);
     [self showExpiryAndIcon];
+    [self bringOwnWindowsToFront];
 }
 
 - (void)showExpiryAndIcon {
@@ -1012,6 +1035,8 @@ static CGFloat ARScale(CGRect b) {
     }
 
     UIWindow *ov = [self overlayWindow];
+    ov.userInteractionEnabled = NO;
+    ov.rootViewController.view.userInteractionEnabled = NO;
     CGRect b = ov.bounds;
     CGFloat scale = ARScale(b);
 
@@ -1035,10 +1060,13 @@ static CGFloat ARScale(CGRect b) {
     } else {
         _expiryLbl.frame = CGRectMake(14.0, lblY, lblW, lblH);
     }
+    _expiryLbl.hidden = NO;
+    _expiryLbl.alpha = 1.0;
 
     UIWindow *iconWin = [self iconTopWindow];
     iconWin.hidden = NO;
     iconWin.userInteractionEnabled = YES;
+    iconWin.rootViewController.view.userInteractionEnabled = YES;
 
     if (!_arIcon) {
         CGFloat sz = 46.0 * scale;
@@ -1059,6 +1087,7 @@ static CGFloat ARScale(CGRect b) {
     }
 
     [self updateExpiryLabel];
+    [self bringOwnWindowsToFront];
 }
 
 - (void)startExpiryClock {
@@ -1091,6 +1120,13 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)toggleMenu {
+    if (![self hasValidSavedSession]) {
+        _authorized = NO;
+        [self hideAllUI];
+        NSString *savedKey = ARReadVault(@"auth_key") ?: @"";
+        [self openWebKeyPageWithPrefill:savedKey];
+        return;
+    }
     if (!_authorized) {
         NSString *savedKey = ARReadVault(@"auth_key") ?: @"";
         NSString *savedExp = ARReadVault(@"auth_exp") ?: @"0";
@@ -1168,15 +1204,23 @@ static CGFloat ARScale(CGRect b) {
         if ([prot containsObject:w]) continue;
         ARRemoveFakeAndCrackIconsInView(w, prot);
     }
-    if (_authorized && _menuOpen) {
-        ARSetExternalModMenusVisible(YES, prot);
-        [self showExpiryAndIcon];
-    } else if (!_authorized) {
-        ARSetExternalModMenusVisible(NO, prot);
-    }
+
     if (ARIsDebuggerAttached() || ARHasProxyEnabled()) {
         ARClearSessionVault();
         [self hideAllUI];
+        return;
+    }
+
+    if (![self hasValidSavedSession] && !_authorized) {
+        ARSetExternalModMenusVisible(NO, prot);
+        return;
+    }
+
+    if (_authorized) {
+        [self showExpiryAndIcon];
+        if (_menuOpen) {
+            ARSetExternalModMenusVisible(YES, prot);
+        }
     }
 }
 
