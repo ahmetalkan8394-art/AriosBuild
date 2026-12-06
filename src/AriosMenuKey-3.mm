@@ -394,6 +394,26 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     return NO;
 }
 
+static BOOL ARViewOrSubtreeContainsCrackText(UIView *view) {
+    if (!view) return NO;
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *txt = [((UILabel *)view).text lowercaseString] ?: @"";
+        if ([txt containsString:@"crack"] || [txt containsString:@"fack"] || [txt containsString:@"fake"]) {
+            return YES;
+        }
+    }
+    if ([view isKindOfClass:[UIButton class]]) {
+        NSString *title = [[((UIButton *)view) titleForState:UIControlStateNormal] lowercaseString] ?: @"";
+        if ([title containsString:@"crack"] || [title containsString:@"fack"] || [title containsString:@"fake"]) {
+            return YES;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        if (ARViewOrSubtreeContainsCrackText(sub)) return YES;
+    }
+    return NO;
+}
+
 static BOOL ARIsFakeOrCrackIconView(UIView *view) {
     if (!view) return NO;
     NSString *cls = [NSStringFromClass([view class]) lowercaseString];
@@ -403,24 +423,15 @@ static BOOL ARIsFakeOrCrackIconView(UIView *view) {
         [cls containsString:@"imguiicon"] || [cls containsString:@"meemoicon"]) {
         return YES;
     }
-    if ([view isKindOfClass:[UIButton class]]) {
-        NSString *title = [[((UIButton *)view) titleForState:UIControlStateNormal] lowercaseString] ?: @"";
-        if ([title containsString:@"crack"] || [title containsString:@"fack"] || [title containsString:@"fake"]) {
-            return YES;
-        }
+    if (ARViewOrSubtreeContainsCrackText(view)) {
+        return YES;
     }
-    if ([view isKindOfClass:[UILabel class]]) {
-        NSString *txt = [((UILabel *)view).text lowercaseString] ?: @"";
-        if ([txt containsString:@"crack"] || [txt containsString:@"fack"] || [txt containsString:@"fake"]) {
-            return YES;
-        }
-    }
-    // Küçük yüzen ikon/buton katmanlarını (crack/floating icon) yakala
-    if (view.frame.size.width > 16.0 && view.frame.size.width <= 96.0 &&
-        view.frame.size.height > 16.0 && view.frame.size.height <= 96.0) {
-        if ([cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"]) {
-            return YES;
-        }
+    // Kenarda duran küçük yüzen/yatay crack rozet veya ikon katmanlarını yakala
+    CGFloat w = view.frame.size.width;
+    CGFloat h = view.frame.size.height;
+    BOOL smallFloating = (w > 12.0 && w <= 120.0 && h > 12.0 && h <= 120.0);
+    if (smallFloating && ([cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"] || [cls containsString:@"badge"] || [cls containsString:@"float"])) {
+        return YES;
     }
     return NO;
 }
@@ -743,6 +754,7 @@ static CGFloat ARScale(CGRect b) {
 @property (nonatomic, assign) BOOL authorized;
 @property (nonatomic, assign) BOOL menuOpen;
 @property (nonatomic, assign) BOOL redirecting;
+@property (nonatomic, assign) NSTimeInterval lastRedirectTs;
 @end
 
 @implementation AriosMenuKeyManager
@@ -820,18 +832,33 @@ static CGFloat ARScale(CGRect b) {
     ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 }
 
+- (BOOL)hasValidSavedSession {
+    NSString *savedKey = ARReadVault(@"auth_key");
+    NSString *savedExp = ARReadVault(@"auth_exp");
+    NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
+    return (savedKey.length > 0 && expTs > [[NSDate date] timeIntervalSince1970]);
+}
+
 - (void)openWebKeyPageWithPrefill:(NSString *)keyVal {
-    if (_redirecting || _authorized) return;
+    // Key zaten geçerliyse asla siteye yönlendirme
+    if (_authorized || [self hasValidSavedSession]) return;
+    if (_redirecting) return;
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    // Tek sekme / üst üste sekme açılmasını engellemek için minimum 4 saniye bekleme kilidi
+    if ((now - _lastRedirectTs) < 4.0) return;
+
     _redirecting = YES;
+    _lastRedirectTs = now;
+
     NSString *encKey = [keyVal ?: @"" stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
-    NSString *encDev = [ARDeviceUUID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
-    NSString *full = [NSString stringWithFormat:@"%@%@&device_id=%@", ARWebLoginPageURL(), encKey, encDev];
+    NSString *full = [NSString stringWithFormat:@"%@%@", ARWebLoginPageURL(), encKey];
     NSURL *url = [NSURL URLWithString:full];
     if (url) {
         __weak __typeof__(self) weakSelf = self;
         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) {
             (void)ok;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 __strong __typeof__(weakSelf) strongSelf = weakSelf;
                 if (strongSelf) strongSelf->_redirecting = NO;
             });
@@ -851,16 +878,18 @@ static CGFloat ARScale(CGRect b) {
     NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
     BOOL localValid = (keyVal.length > 0 && fallbackExpTs > nowTs);
 
-    // Eğer key daha önce onaylandıysa ve süresi dolmadıysa, ağ gecikmesinde oyundan atma
-    if (localValid && !allowWebRedirect) {
+    // Eğer key daha önce onaylandıysa ve süresi dolmadıysa, ağ gecikmesinde oyundan atma veya siteye yönlendirme
+    if (localValid) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
         [self activateActiveStateWithMenuOpen:openMenuOnSuccess];
     }
 
     if (keyVal.length == 0) {
-        [self hideAllUI];
-        if (allowWebRedirect) {
-            [self openWebKeyPageWithPrefill:@""];
+        if (!localValid) {
+            [self hideAllUI];
+            if (allowWebRedirect) {
+                [self openWebKeyPageWithPrefill:@""];
+            }
         }
         return;
     }
@@ -934,7 +963,7 @@ static CGFloat ARScale(CGRect b) {
                 return;
             }
 
-            // Ağ hatası veya geçici timeout varsa ve key'in süresi henüz dolmadıysa session'ı koru
+            // Ağ hatası veya geçici timeout varsa ve key'in süresi henüz dolmadıysa session'ı koru ve siteye yönlendirme
             if (fallbackExpTs > currentNow) {
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
                 [strongSelf activateActiveStateWithMenuOpen:openMenuOnSuccess];
@@ -1087,12 +1116,13 @@ static CGFloat ARScale(CGRect b) {
             ? expParam
             : [[NSDate date] dateByAddingTimeInterval:(365 * 86400)].timeIntervalSince1970;
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:safeExp];
+        _redirecting = NO;
         ARWriteVault(@"auth_key", keyParam);
         ARWriteVault(@"auth_udid", ARDeviceUUID());
         ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", safeExp]);
         [self activateActiveStateWithMenuOpen:openMenuFlag];
         [self verifyKeyViaCheckAPI:keyParam fallbackExpTs:safeExp openMenuOnSuccess:openMenuFlag allowWebRedirect:NO];
-    } else {
+    } else if (![self hasValidSavedSession]) {
         [self hideAllUI];
         [self openWebKeyPageWithPrefill:keyParam ?: @""];
     }
@@ -1109,8 +1139,8 @@ static CGFloat ARScale(CGRect b) {
 
     if (savedKey.length > 0 && expTs > [[NSDate date] timeIntervalSince1970]) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
-        [self activateActiveStateWithMenuOpen:_menuOpen];
-        [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:_menuOpen allowWebRedirect:NO];
+        [self activateActiveStateWithMenuOpen:YES];
+        [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:YES allowWebRedirect:NO];
     } else {
         [self hideAllUI];
         [self openWebKeyPageWithPrefill:savedKey ?: @""];
