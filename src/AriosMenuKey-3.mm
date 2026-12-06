@@ -187,9 +187,10 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - 3. Brand Replacement & URL Callback Hooks
+#pragma mark - 3. Brand Replacement & Universal URL Callback Hooks
 
 static BOOL g_brandBusy = NO;
+static NSURL *g_pendingCallbackURL = nil;
 
 static NSString *ARTransformBrandString(NSString *str) {
     if (![str isKindOfClass:[NSString class]] || str.length == 0) return str;
@@ -255,10 +256,32 @@ static NSURL *ARSanitizeExternalURL(NSURL *url) {
     return url;
 }
 
-static BOOL ARHandleAriosCallbackURL(NSURL *url) {
+static BOOL ARProcessCallbackURLDirect(NSURL *url) {
     if (!url || ![[url.scheme lowercaseString] isEqualToString:@"ariosvip"]) {
         return NO;
     }
+    g_pendingCallbackURL = url;
+
+    NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSString *keyParam = nil;
+    NSString *statusParam = nil;
+    NSTimeInterval expParam = 0;
+
+    for (NSURLQueryItem *item in comp.queryItems) {
+        if ([item.name isEqualToString:@"key"]) keyParam = item.value;
+        else if ([item.name isEqualToString:@"status"]) statusParam = item.value;
+        else if ([item.name isEqualToString:@"expires_ts"]) expParam = [item.value doubleValue];
+    }
+
+    if (keyParam.length > 0 && [[statusParam lowercaseString] isEqualToString:@"ok"]) {
+        NSTimeInterval safeExp = (expParam > [[NSDate date] timeIntervalSince1970])
+            ? expParam
+            : [[NSDate date] dateByAddingTimeInterval:(365 * 86400)].timeIntervalSince1970;
+        ARWriteVault(@"auth_key", keyParam);
+        ARWriteVault(@"auth_udid", ARDeviceUUID());
+        ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", safeExp]);
+    }
+
     [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosWebAuthCallbackNotification"
                                                         object:nil
                                                       userInfo:@{@"url": url}];
@@ -294,31 +317,102 @@ static void hooked_UIButton_setTitle(UIButton *self, SEL _cmd, NSString *title, 
 
 static IMP orig_UIApplication_openURL_options_completion = NULL;
 static void hooked_UIApplication_openURL_options_completion(UIApplication *self, SEL _cmd, NSURL *url, NSDictionary<UIApplicationOpenExternalURLOptionsKey, id> *options, void (^completion)(BOOL success)) {
+    if (ARProcessCallbackURLDirect(url)) {
+        if (completion) completion(YES);
+        return;
+    }
     NSURL *safeURL = ARSanitizeExternalURL(url);
     if (orig_UIApplication_openURL_options_completion) {
         ((void (*)(id, SEL, NSURL *, NSDictionary *, void (^)(BOOL)))orig_UIApplication_openURL_options_completion)(self, _cmd, safeURL, options, completion);
     }
 }
 
-static IMP orig_AppDelegate_openURL_options = NULL;
-static BOOL hooked_AppDelegate_openURL_options(id self, SEL _cmd, UIApplication *app, NSURL *url, NSDictionary *options) {
-    if (ARHandleAriosCallbackURL(url)) {
+static NSMutableDictionary<NSString *, NSValue *> *g_origAppOpenURLMap = nil;
+static BOOL hooked_UniversalAppDelegate_openURL_options(id self, SEL _cmd, UIApplication *app, NSURL *url, NSDictionary *options) {
+    if (ARProcessCallbackURLDirect(url)) {
         return YES;
     }
-    if (orig_AppDelegate_openURL_options) {
-        return ((BOOL (*)(id, SEL, UIApplication *, NSURL *, NSDictionary *))orig_AppDelegate_openURL_options)(self, _cmd, app, url, options);
+    NSString *clsName = NSStringFromClass([self class]);
+    NSValue *val = g_origAppOpenURLMap[clsName];
+    if (val) {
+        IMP orig = (IMP)[val pointerValue];
+        if (orig) {
+            return ((BOOL (*)(id, SEL, UIApplication *, NSURL *, NSDictionary *))orig)(self, _cmd, app, url, options);
+        }
     }
     return NO;
 }
 
-static IMP orig_SceneDelegate_openURLContexts = NULL;
-static void hooked_SceneDelegate_openURLContexts(id self, SEL _cmd, UIScene *scene, NSSet<UIOpenURLContext *> *URLContexts) API_AVAILABLE(ios(13.0)) {
+static NSMutableDictionary<NSString *, NSValue *> *g_origSceneOpenURLMap = nil;
+static void hooked_UniversalSceneDelegate_openURLContexts(id self, SEL _cmd, UIScene *scene, NSSet<UIOpenURLContext *> *URLContexts) API_AVAILABLE(ios(13.0)) {
     for (UIOpenURLContext *ctx in URLContexts) {
-        ARHandleAriosCallbackURL(ctx.URL);
+        ARProcessCallbackURLDirect(ctx.URL);
     }
-    if (orig_SceneDelegate_openURLContexts) {
-        ((void (*)(id, SEL, UIScene *, NSSet<UIOpenURLContext *> *))orig_SceneDelegate_openURLContexts)(self, _cmd, scene, URLContexts);
+    NSString *clsName = NSStringFromClass([self class]);
+    NSValue *val = g_origSceneOpenURLMap[clsName];
+    if (val) {
+        IMP orig = (IMP)[val pointerValue];
+        if (orig) {
+            ((void (*)(id, SEL, UIScene *, NSSet<UIOpenURLContext *> *))orig)(self, _cmd, scene, URLContexts);
+        }
     }
+}
+
+static void ARHookAllDelegatesInRuntime(void) {
+    if (!g_origAppOpenURLMap) g_origAppOpenURLMap = [NSMutableDictionary dictionary];
+    if (!g_origSceneOpenURLMap) g_origSceneOpenURLMap = [NSMutableDictionary dictionary];
+
+    unsigned int classCount = 0;
+    Class *classes = objc_copyClassList(&classCount);
+    if (!classes) return;
+
+    Protocol *appDelProto = @protocol(UIApplicationDelegate);
+    Protocol *sceneDelProto = nil;
+    if (@available(iOS 13.0, *)) {
+        sceneDelProto = @protocol(UISceneDelegate);
+    }
+
+    SEL appSel = @selector(application:openURL:options:);
+    SEL sceneSel = @selector(scene:openURLContexts:);
+
+    for (unsigned int i = 0; i < classCount; i++) {
+        Class cls = classes[i];
+        NSString *clsName = NSStringFromClass(cls);
+        if (!clsName) continue;
+
+        if ((appDelProto && class_conformsToProtocol(cls, appDelProto)) ||
+            [clsName containsString:@"AppDelegate"] ||
+            [clsName containsString:@"IOSAppDelegate"]) {
+            if (!g_origAppOpenURLMap[clsName]) {
+                Method m = class_getInstanceMethod(cls, appSel);
+                if (m) {
+                    IMP orig = method_setImplementation(m, (IMP)hooked_UniversalAppDelegate_openURL_options);
+                    g_origAppOpenURLMap[clsName] = [NSValue valueWithPointer:(void *)orig];
+                } else {
+                    class_addMethod(cls, appSel, (IMP)hooked_UniversalAppDelegate_openURL_options, "B@:@@@");
+                    g_origAppOpenURLMap[clsName] = [NSValue valueWithPointer:NULL];
+                }
+            }
+        }
+
+        if (@available(iOS 13.0, *)) {
+            if ((sceneDelProto && class_conformsToProtocol(cls, sceneDelProto)) ||
+                [clsName containsString:@"SceneDelegate"]) {
+                if (!g_origSceneOpenURLMap[clsName]) {
+                    Method m = class_getInstanceMethod(cls, sceneSel);
+                    if (m) {
+                        IMP orig = method_setImplementation(m, (IMP)hooked_UniversalSceneDelegate_openURLContexts);
+                        g_origSceneOpenURLMap[clsName] = [NSValue valueWithPointer:(void *)orig];
+                    } else {
+                        class_addMethod(cls, sceneSel, (IMP)hooked_UniversalSceneDelegate_openURLContexts, "v@:@@");
+                        g_origSceneOpenURLMap[clsName] = [NSValue valueWithPointer:NULL];
+                    }
+                }
+            }
+        }
+    }
+
+    free(classes);
 }
 
 static void ARInstallHooks(void) {
@@ -335,27 +429,8 @@ static void ARInstallHooks(void) {
 
         Method mOpen = class_getInstanceMethod([UIApplication class], @selector(openURL:options:completionHandler:));
         if (mOpen) orig_UIApplication_openURL_options_completion = method_setImplementation(mOpen, (IMP)hooked_UIApplication_openURL_options_completion);
-
-        id del = [UIApplication sharedApplication].delegate;
-        if (del) {
-            Method mAppOpen = class_getInstanceMethod([del class], @selector(application:openURL:options:));
-            if (mAppOpen) {
-                orig_AppDelegate_openURL_options = method_setImplementation(mAppOpen, (IMP)hooked_AppDelegate_openURL_options);
-            }
-        }
-
-        if (@available(iOS 13.0, *)) {
-            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-                id sDel = sc.delegate;
-                if (sDel) {
-                    Method mSceneOpen = class_getInstanceMethod([sDel class], @selector(scene:openURLContexts:));
-                    if (mSceneOpen) {
-                        orig_SceneDelegate_openURLContexts = method_setImplementation(mSceneOpen, (IMP)hooked_SceneDelegate_openURLContexts);
-                    }
-                }
-            }
-        }
     });
+    ARHookAllDelegatesInRuntime();
 }
 
 #pragma mark - 4. Fake Crack Icon Removal & ImGui/Meemo Menu Trigger
@@ -790,16 +865,26 @@ static CGFloat ARScale(CGRect b) {
     return arr;
 }
 
+- (UIWindowScene *)activeWindowScene API_AVAILABLE(ios(13.0)) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            UIWindowScene *wsc = (UIWindowScene *)sc;
+            if (wsc.activationState == UISceneActivationStateForegroundActive) {
+                return wsc;
+            }
+            if (!fallback) fallback = wsc;
+        }
+    }
+    return fallback;
+}
+
 - (ARPassthroughWindow *)makeWindowWithLevel:(UIWindowLevel)level {
     ARPassthroughWindow *w = nil;
     if (@available(iOS 13.0, *)) {
-        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            if ([sc isKindOfClass:[UIWindowScene class]] &&
-                (sc.activationState == UISceneActivationStateForegroundActive ||
-                 sc.activationState == UISceneActivationStateForegroundInactive)) {
-                w = [[ARPassthroughWindow alloc] initWithWindowScene:(UIWindowScene *)sc];
-                break;
-            }
+        UIWindowScene *wsc = [self activeWindowScene];
+        if (wsc) {
+            w = [[ARPassthroughWindow alloc] initWithWindowScene:wsc];
         }
     }
     if (!w) {
@@ -808,25 +893,40 @@ static CGFloat ARScale(CGRect b) {
         w = [[ARPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
 #pragma clang diagnostic pop
     }
+    w.frame = [UIScreen mainScreen].bounds;
     w.windowLevel = level;
     w.backgroundColor = [UIColor clearColor];
-    w.rootViewController = [UIViewController new];
-    w.rootViewController.view.backgroundColor = [UIColor clearColor];
+    UIViewController *vc = [UIViewController new];
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.frame = w.bounds;
+    w.rootViewController = vc;
     w.hidden = NO;
     return w;
 }
 
+- (void)ensureWindowAttachedToScene:(ARPassthroughWindow *)w level:(UIWindowLevel)level {
+    if (!w) return;
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *wsc = [self activeWindowScene];
+        if (wsc && w.windowScene != wsc) {
+            w.windowScene = wsc;
+        }
+    }
+    w.frame = [UIScreen mainScreen].bounds;
+    w.rootViewController.view.frame = w.bounds;
+    w.windowLevel = level;
+    w.hidden = NO;
+}
+
 - (ARPassthroughWindow *)overlayWindow {
     if (!_overlayWin) _overlayWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 4200)];
-    _overlayWin.windowLevel = (UIWindowLevelAlert + 4200);
-    _overlayWin.hidden = NO;
+    [self ensureWindowAttachedToScene:_overlayWin level:(UIWindowLevelAlert + 4200)];
     return _overlayWin;
 }
 
 - (ARPassthroughWindow *)iconTopWindow {
     if (!_iconTopWin) _iconTopWin = [self makeWindowWithLevel:(UIWindowLevelAlert + 5000)];
-    _iconTopWin.windowLevel = (UIWindowLevelAlert + 5000);
-    _iconTopWin.hidden = NO;
+    [self ensureWindowAttachedToScene:_iconTopWin level:(UIWindowLevelAlert + 5000)];
     return _iconTopWin;
 }
 
@@ -834,10 +934,19 @@ static CGFloat ARScale(CGRect b) {
     if (!_authorized) return;
     UIWindow *ov = [self overlayWindow];
     UIWindow *top = [self iconTopWindow];
-    [ov makeKeyAndVisible];
-    [top makeKeyAndVisible];
-    if (_expiryLbl) [ov.rootViewController.view bringSubviewToFront:_expiryLbl];
-    if (_arIcon) [top.rootViewController.view bringSubviewToFront:_arIcon];
+    ov.hidden = NO;
+    top.hidden = NO;
+    if (_expiryLbl) {
+        _expiryLbl.hidden = NO;
+        _expiryLbl.alpha = 1.0;
+        [ov.rootViewController.view bringSubviewToFront:_expiryLbl];
+    }
+    if (_arIcon) {
+        _arIcon.hidden = NO;
+        _arIcon.alpha = 1.0;
+        _arIcon.userInteractionEnabled = YES;
+        [top.rootViewController.view bringSubviewToFront:_arIcon];
+    }
 }
 
 - (void)hideAllUI {
@@ -884,7 +993,8 @@ static CGFloat ARScale(CGRect b) {
     _lastRedirectTs = now;
 
     NSString *encKey = [keyVal ?: @"" stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
-    NSString *full = [NSString stringWithFormat:@"%@%@", ARWebLoginPageURL(), encKey];
+    NSString *encDev = [ARDeviceUUID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
+    NSString *full = [NSString stringWithFormat:@"%@%@&device_id=%@", ARWebLoginPageURL(), encKey, encDev];
     NSURL *url = [NSURL URLWithString:full];
     if (url) {
         __weak __typeof__(self) weakSelf = self;
@@ -898,12 +1008,6 @@ static CGFloat ARScale(CGRect b) {
     } else {
         _redirecting = NO;
     }
-}
-
-- (BOOL)isLocalSessionStillValid:(NSString *)keyVal expTs:(NSTimeInterval)expTs {
-    if (keyVal.length == 0) return NO;
-    if (expTs <= 0) return NO;
-    return (expTs > [[NSDate date] timeIntervalSince1970]);
 }
 
 - (void)verifyKeyViaCheckAPI:(NSString *)keyVal fallbackExpTs:(NSTimeInterval)fallbackExpTs openMenuOnSuccess:(BOOL)openMenuOnSuccess allowWebRedirect:(BOOL)allowWebRedirect {
@@ -1038,27 +1142,30 @@ static CGFloat ARScale(CGRect b) {
     ov.userInteractionEnabled = NO;
     ov.rootViewController.view.userInteractionEnabled = NO;
     CGRect b = ov.bounds;
+    if (b.size.width <= 0 || b.size.height <= 0) {
+        b = [UIScreen mainScreen].bounds;
+    }
     CGFloat scale = ARScale(b);
 
     CGFloat lblW = 360.0 * scale;
     CGFloat lblH = 18.0 * scale;
-    CGFloat lblY = b.size.height - lblH - 10.0;
+    CGFloat lblY = b.size.height - lblH - 12.0;
 
     if (!_expiryLbl) {
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, lblY, lblW, lblH)];
-        lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
-        lbl.textColor = [UIColor colorWithRed:0.92 green:0.86 blue:1.0 alpha:0.95];
-        lbl.layer.shadowColor = ARNeonPurple(0.9).CGColor;
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(16.0, lblY, lblW, lblH)];
+        lbl.font = [UIFont monospacedDigitSystemFontOfSize:11.0 * scale weight:UIFontWeightBold];
+        lbl.textColor = [UIColor colorWithRed:0.95 green:0.90 blue:1.0 alpha:1.0];
+        lbl.layer.shadowColor = ARNeonPurple(1.0).CGColor;
         lbl.layer.shadowOffset = CGSizeZero;
-        lbl.layer.shadowRadius = 4.0;
-        lbl.layer.shadowOpacity = 0.85;
+        lbl.layer.shadowRadius = 4.5;
+        lbl.layer.shadowOpacity = 0.95;
         lbl.adjustsFontSizeToFitWidth = YES;
         lbl.minimumScaleFactor = 0.75;
         lbl.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleRightMargin;
         [ov.rootViewController.view addSubview:lbl];
         _expiryLbl = lbl;
     } else {
-        _expiryLbl.frame = CGRectMake(14.0, lblY, lblW, lblH);
+        _expiryLbl.frame = CGRectMake(16.0, lblY, lblW, lblH);
     }
     _expiryLbl.hidden = NO;
     _expiryLbl.alpha = 1.0;
@@ -1070,7 +1177,7 @@ static CGFloat ARScale(CGRect b) {
 
     if (!_arIcon) {
         CGFloat sz = 46.0 * scale;
-        ARSingleIconView *icon = [[ARSingleIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
+        ARSingleIconView *icon = [[ARSingleIconView alloc] initWithFrame:CGRectMake(24.0, 22.0, sz, sz)];
         icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
         __weak __typeof__(self) weakSelf = self;
         icon.onTap = ^{
@@ -1144,8 +1251,7 @@ static CGFloat ARScale(CGRect b) {
     [self showExpiryAndIcon];
 }
 
-- (void)onWebAuthCallback:(NSNotification *)note {
-    NSURL *url = note.userInfo[@"url"];
+- (void)handleIncomingCallbackURL:(NSURL *)url {
     if (![url isKindOfClass:[NSURL class]]) return;
 
     NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
@@ -1178,10 +1284,22 @@ static CGFloat ARScale(CGRect b) {
     }
 }
 
+- (void)onWebAuthCallback:(NSNotification *)note {
+    NSURL *url = note.userInfo[@"url"];
+    [self handleIncomingCallbackURL:url];
+}
+
 - (void)onAppBecameActive:(NSNotification *)note {
     (void)note;
+    ARHookAllDelegatesInRuntime();
     _redirecting = NO;
     if (!_started) return;
+
+    if (g_pendingCallbackURL) {
+        NSURL *u = g_pendingCallbackURL;
+        g_pendingCallbackURL = nil;
+        [self handleIncomingCallbackURL:u];
+    }
 
     NSString *savedKey = ARReadVault(@"auth_key");
     NSString *savedExp = ARReadVault(@"auth_exp");
@@ -1199,6 +1317,14 @@ static CGFloat ARScale(CGRect b) {
 
 - (void)onGuardTick:(NSTimer *)t {
     (void)t;
+    ARHookAllDelegatesInRuntime();
+
+    if (g_pendingCallbackURL) {
+        NSURL *u = g_pendingCallbackURL;
+        g_pendingCallbackURL = nil;
+        [self handleIncomingCallbackURL:u];
+    }
+
     NSArray<UIWindow *> *prot = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
         if ([prot containsObject:w]) continue;
@@ -1249,6 +1375,13 @@ static CGFloat ARScale(CGRect b) {
                                                 repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_guardTimer forMode:NSRunLoopCommonModes];
 
+    if (g_pendingCallbackURL) {
+        NSURL *u = g_pendingCallbackURL;
+        g_pendingCallbackURL = nil;
+        [self handleIncomingCallbackURL:u];
+        return;
+    }
+
     NSString *savedKey = ARReadVault(@"auth_key");
     NSString *savedExp = ARReadVault(@"auth_exp");
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
@@ -1272,7 +1405,8 @@ static CGFloat ARScale(CGRect b) {
 
 __attribute__((constructor))
 static void AriosInit(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    ARInstallHooks();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [[AriosMenuKeyManager shared] startAfterLaunch];
     });
 }
