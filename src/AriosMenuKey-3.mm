@@ -17,6 +17,8 @@ extern "C" {
 #include <unistd.h>
 }
 
+#pragma mark - Hash5 & Stream Masking
+
 static NSString *ARMD5Hex(NSString *input) {
     const char *cStr = [input UTF8String];
     if (!cStr) return @"";
@@ -37,7 +39,11 @@ static NSString *ARHash5(NSString *input) {
     return h;
 }
 
+// Not: Kendi URL'lerini gizlemek istediginde:
+// 1) Her byte'i (uint8_t)((0x5A + (i * 17)) ^ 0xA5) ile XOR'la
+// 2) Plain URL'in ARHash5(url) degerini expectedHash5 olarak ver
 static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expectedHash5) {
+    if (!buf || len == 0) return @"";
     NSMutableData *raw = [NSMutableData dataWithLength:len];
     uint8_t *dst = (uint8_t *)raw.mutableBytes;
     for (size_t i = 0; i < len; i++) {
@@ -46,83 +52,103 @@ static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expect
     }
     NSString *decoded = [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
     if (!decoded) return @"";
-    if (expectedHash5.length > 0 && ![ARHash5(decoded) isEqualToString:expectedHash5]) {
+    if (expectedHash5.length > 0 && ![[ARHash5(decoded) lowercaseString] isEqualToString:[expectedHash5 lowercaseString]]) {
         return @"";
     }
     return decoded;
 }
 
+// Gizli API Endpoint (kendi URL'ni maskeleyip hash5'ini yazabilirsin)
 static NSString *AREndpointBaseURL(void) {
     static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x30,0x21,0xd6,0x9e,0xe2,0xe0,0x84,0x93,
-        0xbc,0xf3,0x5f,0x51,0x7b,0x34,0x16,0x2b,0x3a,0x89,0xd0,0xf0,0xfa,0xcd,0x9e,0xa4,
-        0xba,0x4d,0x52,0x57,0x70,0x0f,0x3c,0x7a,0xd7,0xde,0xf1,0xaf,0x88,0x97,0xb4,0xe1
+        0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x26, 0x24, 0xc8, 0xdf, 0xf0, 0xbf, 0x9b, 0x95,
+        0xbf, 0xf0, 0x4a, 0x57, 0x66, 0x35, 0x14, 0x34, 0x3e, 0x89, 0xd2, 0xe8, 0xf6, 0x81, 0x96, 0x93,
+        0xb4, 0x4b, 0x40, 0x26, 0x6b, 0x02, 0x35, 0x6b, 0xcc, 0xd3, 0xf8, 0xad
     };
-    return ARUnmaskStream(d, sizeof(d), @"8ea42895b740493019da83549e260ff6");
+    return ARUnmaskStream(d, sizeof(d), @"61f4cd5f0e47b8835420d6bf1755dd0a");
 }
 
+// Gizli ar.png URL'si (maskeli stream + hash5)
 static NSString *ARIconURL(void) {
     static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x26,0x24,0xc8,0xdf,0xf0,0xbf,0x9b,0x95,
-        0xbf,0xf0,0x4a,0x57,0x66,0x35,0x1c,0x29,0x36,0xc1,0xd4,0xf3,0xbc,0x83,0x8f,0xe2,
-        0xaf,0x40,0x5e
+        0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x26, 0x24, 0xc8, 0xdf, 0xf0, 0xbf, 0x9b, 0x95,
+        0xbf, 0xf0, 0x4a, 0x57, 0x66, 0x35, 0x14, 0x37, 0x24, 0xc3, 0xc5, 0xf3, 0xbc, 0x8b, 0x89, 0xad,
+        0xb3, 0x47, 0x58, 0x66, 0x74, 0x45, 0x2c, 0x37, 0xc8, 0xd8, 0xe0, 0xcf, 0x8e, 0x97, 0xa3, 0xa9,
+        0x01, 0x4e, 0x67, 0x7f
     };
-    return ARUnmaskStream(d, sizeof(d), @"3cd988ad1eaab45ee0477aa668228af2");
+    return ARUnmaskStream(d, sizeof(d), @"fc86796616a34b7eefff625b7408e193");
 }
 
+// Gizli Panel Logo URL'si (maskeli stream + hash5)
 static NSString *ARPanelLogoURL(void) {
     static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x26,0x24,0xc8,0xdf,0xf0,0xbf,0x9b,0x95,
-        0xbf,0xf0,0x4a,0x57,0x66,0x35,0x1c,0x29,0x36,0xc1,0xd4,0xf3,0xbc,0x83,0x8f,0xe2,
-        0xaf,0x40,0x5e
+        0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x26, 0x24, 0xc8, 0xdf, 0xf0, 0xbf, 0x9b, 0x95,
+        0xbf, 0xf0, 0x4a, 0x57, 0x66, 0x35, 0x14, 0x37, 0x24, 0xc3, 0xc5, 0xf3, 0xbc, 0x8b, 0x89, 0xad,
+        0xb3, 0x47, 0x58, 0x66, 0x74, 0x45, 0x36, 0x20, 0xc2, 0xdb, 0xec, 0xf1, 0xbc, 0x82, 0xac, 0xb2,
+        0x41, 0x5b, 0x65, 0x74, 0x04, 0x54, 0x25, 0xca, 0xd0
     };
-    return ARUnmaskStream(d, sizeof(d), @"3cd988ad1eaab45ee0477aa668228af2");
+    return ARUnmaskStream(d, sizeof(d), @"01dafef67c3c5c4db5fb2dae2dd49f9f");
 }
 
 static NSString *ARTgAppURL(void) {
     static const uint8_t d[] = {
-        0x8b,0xa9,0xe3,0x07,0x14,0x78,0x00,0x07,0x28,0x3a,0xd7,0xd5,0xbc,0xf6,0x82,0x91,
-        0xae,0xb7,0x47,0x05,0x6a,0x68,0x10,0x29,0x25,0xc3,0xd4,0xe5
+        0x8b, 0xa9, 0xe3, 0x07, 0x14, 0x78, 0x00, 0x07, 0x28, 0x3a, 0xd7, 0xd5, 0xbc, 0xf6, 0x82, 0x91,
+        0xae, 0xb7, 0x47, 0x05, 0x6a, 0x68, 0x1c, 0x2b, 0x24, 0xf9, 0xc7, 0xe9, 0xe3, 0xbd, 0x94, 0xb8,
+        0xbe, 0x42, 0x50, 0x69
     };
-    return ARUnmaskStream(d, sizeof(d), @"883817245034a0475d09a6557bb39240");
+    return ARUnmaskStream(d, sizeof(d), @"65a9f6104be513800dcf687bf5ba7a6a");
 }
 
 static NSString *ARTgWebURL(void) {
     static const uint8_t d[] = {
-        0x97,0xba,0xad,0x58,0x48,0x30,0x4a,0x5b,0x33,0x78,0xcc,0xd5,0xac,0xf3,0x9f,0x99,
-        0xa2,0xac,0x4c,0x5d,0x6e
+        0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x33, 0x78, 0xcc, 0xd5, 0xac, 0xf3, 0x9f, 0x95,
+        0xa0, 0xad, 0x76, 0x4e, 0x62, 0x6a, 0x2a, 0x2d, 0x23, 0xc7, 0xdd, 0xe9, 0xf2
     };
-    return ARUnmaskStream(d, sizeof(d), @"1c11cb71abe43206fdec41e3ce5bbfc7");
+    return ARUnmaskStream(d, sizeof(d), @"8d0a6ef2f6167fa877ccc15cae5079a5");
 }
 
 static NSString *ARVaultService(void) {
     static const uint8_t d[] = {
-        0x9c,0xa1,0xb4,0x06,0x5a,0x78,0x0c,0x1b,0x34,0x20,0xc8,0xc0,0xad,0xe1,0x88,0x9f,
-        0xba,0xac,0x4c,0x16,0x7d,0x7b,0x00,0x28,0x23
+        0x9c, 0xa1, 0xb4, 0x06, 0x5a, 0x78, 0x0c, 0x1b, 0x34, 0x78, 0xc2, 0xd8, 0xea, 0xf3, 0x9b, 0x99,
+        0xe1, 0xad, 0x40, 0x5b, 0x7e, 0x68, 0x14, 0x6a, 0x3e, 0xd2
     };
-    return ARUnmaskStream(d, sizeof(d), @"e463e78becfa0dbfc87c8a9ae9dbe65a");
+    return ARUnmaskStream(d, sizeof(d), @"2472f9e17bc4c96ab6e6d48e954297fa");
 }
 
+// İstenen ana menü başlığı: AR VIP FULL
+static NSString *ARMenuFullTitleText(void) {
+    return @"AR VIP FULL";
+}
+
+// Marka dönüşümleri için hedef metinler
 static NSString *ARVipBrandText(void) {
-    static const uint8_t d[] = { 0xbe, 0x9c, 0xf9, 0x7e, 0x72, 0x5a };
-    return ARUnmaskStream(d, sizeof(d), @"4efaa4f6a47281e8489bed78110219ec");
+    return @"AR VIP FULL";
 }
 
 static NSString *ARBaseBrandText(void) {
-    static const uint8_t d[] = { 0xbe, 0x9c };
-    return ARUnmaskStream(d, sizeof(d), @"789eae10b898415247c60b5f08d957de");
+    return @"AR";
 }
 
+#pragma mark - Palette & System Helpers
+
 static UIColor *ARNeonPurple(CGFloat alpha) {
-    return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
+    return [UIColor colorWithRed:0.72 green:0.22 blue:1.0 alpha:alpha];
 }
 
 static UIColor *ARNeonBright(CGFloat alpha) {
-    return [UIColor colorWithRed:0.90 green:0.36 blue:1.0 alpha:alpha];
+    return [UIColor colorWithRed:0.88 green:0.35 blue:1.0 alpha:alpha];
 }
 
 static UIColor *ARRedTitleColor(CGFloat alpha) {
-    return [UIColor colorWithRed:1.0 green:0.16 blue:0.22 alpha:alpha];
+    return [UIColor colorWithRed:1.0 green:0.16 blue:0.24 alpha:alpha];
+}
+
+static UIColor *ARCardSurfaceColor(CGFloat alpha) {
+    return [UIColor colorWithRed:0.06 green:0.04 blue:0.12 alpha:alpha];
+}
+
+static UIColor *ARInputSurfaceColor(CGFloat alpha) {
+    return [UIColor colorWithRed:0.11 green:0.07 blue:0.20 alpha:alpha];
 }
 
 static NSTimeZone *ARIstanbulTimeZone(void) {
@@ -222,7 +248,7 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Brand Replacement & MeemoApp Inspection
+#pragma mark - Targeted Brand Replacement (D3M / RC HAX -> AR VIP FULL)
 
 static BOOL g_brandBusy = NO;
 
@@ -235,17 +261,19 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *baseOut = ARBaseBrandText();
     NSString *res = [str copy];
 
-    NSArray<NSString *> *rcHaxPatterns = @[
-        @"\\bRC[\\s_\\-]*HAX\\b",
-        @"\\bRC[\\s_\\-]*IOS\\b",
+    NSArray<NSString *> *patterns = @[
+        @"D3M[\\s_\\-]*VIP[\\s_\\-]*FULL",
+        @"D3M[\\s_\\-]*HAX",
+        @"D3M[\\s_\\-]*HX",
+        @"RC[\\s_\\-]*HAX",
+        @"RC[\\s_\\-]*HX",
         @"RCHAX",
-        @"RC_HAX",
-        @"RC-HAX",
-        @"RC HAX"
+        @"RCHX",
+        @"\\bD3M\\b"
     ];
-    for (NSString *pat in rcHaxPatterns) {
+    for (NSString *pat in patterns) {
         res = [res stringByReplacingOccurrencesOfString:pat
-                                           withString:vipOut
+                                           withString:([pat isEqualToString:@"\\bD3M\\b"] ? baseOut : vipOut)
                                               options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
                                                 range:NSMakeRange(0, res.length)];
     }
@@ -253,11 +281,6 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *trimmed = [res stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([trimmed caseInsensitiveCompare:@"RC"] == NSOrderedSame) {
         res = [res stringByReplacingOccurrencesOfString:trimmed withString:baseOut];
-    } else {
-        res = [res stringByReplacingOccurrencesOfString:@"(?<![A-Za-z0-9_])RC(?![A-Za-z0-9_])"
-                                           withString:baseOut
-                                              options:(NSRegularExpressionSearch | NSCaseInsensitiveSearch)
-                                                range:NSMakeRange(0, res.length)];
     }
 
     g_brandBusy = NO;
@@ -272,7 +295,7 @@ static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) 
 
     NSMutableAttributedString *mut = [attr mutableCopy];
     [mut replaceCharactersInRange:NSMakeRange(0, mut.length) withString:fixed];
-    if ([fixed containsString:ARVipBrandText()] || [fixed isEqualToString:ARBaseBrandText()]) {
+    if ([fixed containsString:ARBaseBrandText()]) {
         [mut addAttribute:NSForegroundColorAttributeName
                     value:ARRedTitleColor(1.0)
                     range:NSMakeRange(0, mut.length)];
@@ -284,7 +307,7 @@ static IMP orig_UILabel_setText = NULL;
 static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
     NSString *updated = ARTransformBrandString(text);
     if (text && updated && ![updated isEqualToString:text]) {
-        if ([updated containsString:ARVipBrandText()] || [updated isEqualToString:ARBaseBrandText()]) {
+        if ([updated containsString:ARBaseBrandText()]) {
             self.textColor = ARRedTitleColor(1.0);
             self.layer.shadowColor = ARRedTitleColor(0.95).CGColor;
             self.layer.shadowRadius = 6.0;
@@ -426,30 +449,14 @@ static void ARPatchMeemoFrameworkStringsIfPresent(void) {
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
         if (!hdr || slide == 0) return;
 
-        // Safe read-only check of loaded MeemoApp framework image
-        NSString *vip = ARVipBrandText();
-        NSString *base = ARBaseBrandText();
-        if (vip.length > 0 && base.length > 0) {
-            NSArray<NSString *> *knownClasses = @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"];
-            for (NSString *clsName in knownClasses) {
-                Class cls = NSClassFromString(clsName);
-                if (!cls) continue;
-                unsigned int propCount = 0;
-                objc_property_t *props = class_copyPropertyList(cls, &propCount);
-                if (props) {
-                    for (unsigned int p = 0; p < propCount; p++) {
-                        const char *pName = property_getName(props[p]);
-                        if (!pName) continue;
-                        NSString *selStr = [NSString stringWithFormat:@"set%@%@:",
-                                            [[NSString stringWithUTF8String:pName] substringToIndex:1].uppercaseString,
-                                            [[NSString stringWithUTF8String:pName] substringFromIndex:1]];
-                        SEL setter = NSSelectorFromString(selStr);
-                        if (setter && [cls instancesRespondToSelector:setter]) {
-                            // Handled safely during view/layer scan
-                        }
-                    }
-                    free(props);
-                }
+        NSArray<NSString *> *knownClasses = @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"RCHXMenu", @"ARVIPPMenu"];
+        for (NSString *clsName in knownClasses) {
+            Class cls = NSClassFromString(clsName);
+            if (!cls) continue;
+            unsigned int propCount = 0;
+            objc_property_t *props = class_copyPropertyList(cls, &propCount);
+            if (props) {
+                free(props);
             }
         }
         break;
@@ -533,7 +540,7 @@ static void ARScanAndReplaceBrandInView(UIView *view, NSArray<UIWindow *> *prote
     }
 }
 
-#pragma mark - Single-Tap Volume Down/Up & External Menu Toggle
+#pragma mark - External Mod Menu Toggle (Kendi ikonumuz haric dis ikonlari gizler)
 
 static void ARSimulateHardwareVolumeStep(BOOL volumeDown) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -599,7 +606,7 @@ static BOOL ARIsExternalModWindowOrView(NSString *name) {
         @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
         @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
         @"V_tapHandler", @"V_menuIconView", @"menuIconView", @"ShowDemoWindow", @"MyHelpMenu",
-        @"ARVIPP", @"AR_VIPP", @"VIPP", @"RCHax", @"RC_HAX"
+        @"ARVIPP", @"AR_VIPP", @"VIPP", @"RCHax", @"RC_HAX", @"RCHX", @"RC_HX", @"D3M"
     ];
     for (NSString *t in tokens) {
         if ([name containsString:t]) return YES;
@@ -617,11 +624,33 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     return NO;
 }
 
-static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible, NSArray<UIWindow *> *protectedWindows) {
+// Disaridan gelen eski floating ikonlari gizleyip sadece bizim ikona basinca menuyu ac/kapat
+static void ARHideExternalFloatingIconsInView(UIView *parentView, NSArray<UIWindow *> *protectedWindows) {
     if (!parentView) return;
     for (UIView *sub in parentView.subviews) {
         if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
         NSString *subCls = NSStringFromClass([sub class]);
+        if ([subCls containsString:@"Icon"] || [subCls containsString:@"icon"] || [subCls containsString:@"tapHandler"]) {
+            sub.hidden = YES;
+            sub.alpha = 0.0;
+            sub.userInteractionEnabled = NO;
+        }
+        ARHideExternalFloatingIconsInView(sub, protectedWindows);
+    }
+}
+
+static void ARScanAndToggleExternalViewsInView(UIView *parentView, BOOL visible, NSArray<UIWindow *> *protectedWindows) {
+    if (!parentView) return;
+    ARHideExternalFloatingIconsInView(parentView, protectedWindows);
+    for (UIView *sub in parentView.subviews) {
+        if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
+        NSString *subCls = NSStringFromClass([sub class]);
+        if ([subCls containsString:@"Icon"] || [subCls containsString:@"icon"] || [subCls containsString:@"tapHandler"]) {
+            sub.hidden = YES;
+            sub.alpha = 0.0;
+            sub.userInteractionEnabled = NO;
+            continue;
+        }
         if (ARIsExternalModWindowOrView(subCls)) {
             sub.hidden = !visible;
             sub.alpha = visible ? 1.0 : 0.0;
@@ -654,7 +683,6 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
 static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows, BOOL triggerVolume) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
     if (triggerVolume) {
-        // Single tap opens menu -> volume down; next single tap closes menu -> volume up
         ARSimulateHardwareVolumeStep(visible);
     }
 
@@ -662,7 +690,7 @@ static void ARApplyExternalModMenuState(BOOL visible, NSArray<UIWindow *> *prote
     NSString *noteName = visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification";
     [nc postNotificationName:noteName object:nil];
 
-    for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"ARVIPPMenu"]) {
+    for (NSString *clsName in @[@"ImGuiLoad", @"V_tapHandler", @"V_menuIconView", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"RCHXMenu", @"ARVIPPMenu"]) {
         Class cls = NSClassFromString(clsName);
         if (!cls) continue;
         for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance"]) {
@@ -751,11 +779,11 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGFloat baseW;
     CGFloat baseH;
     if (isPad) {
-        baseW = isLandscape ? 460.0 : 410.0;
-        baseH = 365.0;
+        baseW = isLandscape ? 468.0 : 416.0;
+        baseH = 374.0;
     } else {
-        baseW = isLandscape ? 404.0 : 362.0;
-        baseH = 336.0;
+        baseW = isLandscape ? 410.0 : 368.0;
+        baseH = 346.0;
     }
 
     CGFloat w = MIN(baseW * scale, b.size.width - 24.0);
@@ -767,22 +795,22 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
     if (!hostView || hostView.bounds.size.width <= 0 || hostView.bounds.size.height <= 0) return;
 
     UIView *flash = [[UIView alloc] initWithFrame:hostView.bounds];
-    flash.backgroundColor = [tintColor colorWithAlphaComponent:0.12];
+    flash.backgroundColor = [tintColor colorWithAlphaComponent:0.10];
     flash.userInteractionEnabled = NO;
     [hostView addSubview:flash];
 
-    [UIView animateWithDuration:0.16 animations:^{
+    [UIView animateWithDuration:0.15 animations:^{
         flash.alpha = 0.0;
     } completion:^(BOOL finished) {
         [flash removeFromSuperview];
     }];
 
-    NSInteger count = MAX(8, MIN(shardCount, 22));
+    NSInteger count = MAX(8, MIN(shardCount, 20));
     for (NSInteger i = 0; i < count; i++) {
-        CGFloat sw = 12.0 + (arc4random_uniform(15));
-        CGFloat sh = 14.0 + (arc4random_uniform(16));
+        CGFloat sw = 12.0 + (arc4random_uniform(14));
+        CGFloat sh = 14.0 + (arc4random_uniform(14));
         UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(origin.x - sw * 0.5, origin.y - sh * 0.5, sw, sh)];
-        shard.backgroundColor = [tintColor colorWithAlphaComponent:0.24];
+        shard.backgroundColor = [tintColor colorWithAlphaComponent:0.22];
         shard.layer.borderWidth = 1.0;
         shard.layer.borderColor = [tintColor colorWithAlphaComponent:0.90].CGColor;
         shard.userInteractionEnabled = NO;
@@ -804,12 +832,12 @@ static void ARSpawnGlassShatterInView(UIView *hostView, CGPoint origin, UIColor 
         [hostView addSubview:shard];
 
         CGFloat angle = ((CGFloat)i / (CGFloat)count) * (M_PI * 2.0) + (((CGFloat)arc4random_uniform(20) - 10.0) * 0.02);
-        CGFloat dist = 50.0 + (arc4random_uniform(90));
+        CGFloat dist = 48.0 + (arc4random_uniform(85));
         CGFloat dx = cos(angle) * dist;
-        CGFloat dy = sin(angle) * dist + 25.0;
+        CGFloat dy = sin(angle) * dist + 22.0;
         CGFloat rot = ((CGFloat)arc4random_uniform(180) - 90.0) * (M_PI / 180.0);
 
-        [UIView animateWithDuration:0.42
+        [UIView animateWithDuration:0.38
                               delay:0.0
                             options:UIViewAnimationOptionCurveEaseOut
                          animations:^{
@@ -828,33 +856,33 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGRect b = hostView.bounds;
     CGPoint centerPt = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
 
-    CGFloat labelW = b.size.width - 24.0;
-    CGFloat labelH = 104.0 * scale;
-    UILabel *bigTitle = [[UILabel alloc] initWithFrame:CGRectMake(12.0,
+    CGFloat labelW = b.size.width - 28.0;
+    CGFloat labelH = 92.0 * scale;
+    UILabel *bigTitle = [[UILabel alloc] initWithFrame:CGRectMake(14.0,
                                                                   centerPt.y - labelH * 0.5,
                                                                   labelW,
                                                                   labelH)];
-    bigTitle.text = ARVipBrandText();
+    bigTitle.text = ARMenuFullTitleText();
     bigTitle.textAlignment = NSTextAlignmentCenter;
     bigTitle.textColor = [UIColor colorWithRed:1.0 green:0.18 blue:0.32 alpha:1.0];
-    bigTitle.font = [UIFont monospacedSystemFontOfSize:56.0 * scale weight:UIFontWeightBlack];
+    bigTitle.font = [UIFont monospacedSystemFontOfSize:44.0 * scale weight:UIFontWeightBlack];
     bigTitle.adjustsFontSizeToFitWidth = YES;
-    bigTitle.minimumScaleFactor = 0.65;
+    bigTitle.minimumScaleFactor = 0.60;
     bigTitle.backgroundColor = [UIColor clearColor];
     bigTitle.layer.shadowColor = [UIColor colorWithRed:1.0 green:0.12 blue:0.35 alpha:1.0].CGColor;
-    bigTitle.layer.shadowRadius = 24.0;
+    bigTitle.layer.shadowRadius = 22.0;
     bigTitle.layer.shadowOpacity = 1.0;
     bigTitle.layer.shadowOffset = CGSizeZero;
     bigTitle.userInteractionEnabled = NO;
     bigTitle.alpha = 0.0;
-    bigTitle.transform = CGAffineTransformMakeScale(1.28, 1.28);
+    bigTitle.transform = CGAffineTransformMakeScale(1.24, 1.24);
     [hostView addSubview:bigTitle];
 
-    NSInteger shardCount = 24;
+    NSInteger shardCount = 22;
     NSMutableArray<UIView *> *shards = [NSMutableArray arrayWithCapacity:shardCount];
     for (NSInteger i = 0; i < shardCount; i++) {
-        CGFloat sw = (18.0 + (arc4random_uniform(12))) * scale;
-        CGFloat sh = (22.0 + (arc4random_uniform(14))) * scale;
+        CGFloat sw = (16.0 + (arc4random_uniform(11))) * scale;
+        CGFloat sh = (20.0 + (arc4random_uniform(12))) * scale;
         UIView *shard = [[UIView alloc] initWithFrame:CGRectMake(centerPt.x - sw * 0.5,
                                                                  centerPt.y - sh * 0.5,
                                                                  sw, sh)];
@@ -893,7 +921,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         [shards addObject:shard];
     }
 
-    [UIView animateWithDuration:0.42
+    [UIView animateWithDuration:0.38
                           delay:0.0
                         options:UIViewAnimationOptionCurveEaseOut
                      animations:^{
@@ -902,7 +930,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
             s.alpha = 0.98;
         }
     } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.24 animations:^{
+        [UIView animateWithDuration:0.22 animations:^{
             for (NSInteger idx = 0; idx < (NSInteger)shards.count; idx++) {
                 UIView *s = shards[idx];
                 CGFloat a = ((CGFloat)idx / (CGFloat)shards.count) * (M_PI * 2.0);
@@ -911,17 +939,17 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                                                       CGAffineTransformMakeTranslation(cos(a) * 28.0, sin(a) * 28.0));
             }
             bigTitle.alpha = 1.0;
-            bigTitle.transform = CGAffineTransformMakeScale(1.04, 1.04);
+            bigTitle.transform = CGAffineTransformMakeScale(1.03, 1.03);
         } completion:^(BOOL f2) {
             for (UIView *s in shards) {
                 [s removeFromSuperview];
             }
-            [UIView animateWithDuration:0.14 animations:^{
+            [UIView animateWithDuration:0.12 animations:^{
                 bigTitle.transform = CGAffineTransformIdentity;
             }];
 
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.35 animations:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.30 animations:^{
                     bigTitle.alpha = 0.0;
                     bigTitle.transform = CGAffineTransformMakeScale(0.92, 0.92);
                 } completion:^(BOOL f3) {
@@ -931,6 +959,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         }];
     }];
 }
+
+#pragma mark - Passthrough Window & AR Floating Icon (Sadece Bizim Ikon)
 
 @interface ARPassthroughWindow : UIWindow
 @end
@@ -960,9 +990,9 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         self.userInteractionEnabled = YES;
         self.layer.cornerRadius = frame.size.width * 0.5;
         self.layer.masksToBounds = NO;
-        self.layer.borderWidth = 1.6;
+        self.layer.borderWidth = 1.8;
         self.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-        self.backgroundColor = [UIColor colorWithRed:0.08 green:0.04 blue:0.14 alpha:0.94];
+        self.backgroundColor = ARCardSurfaceColor(0.95);
         ARApplyNeonPulse(self.layer, ARRedTitleColor(0.90), NO);
 
         UIView *clipHolder = [[UIView alloc] initWithFrame:self.bounds];
@@ -982,7 +1012,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         _fallbackLbl.text = ARBaseBrandText();
         _fallbackLbl.textAlignment = NSTextAlignmentCenter;
         _fallbackLbl.textColor = ARRedTitleColor(1.0);
-        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightBlack];
+        _fallbackLbl.font = [UIFont monospacedSystemFontOfSize:14.0 weight:UIFontWeightBlack];
         [clipHolder addSubview:_fallbackLbl];
 
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
@@ -1062,11 +1092,15 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
 @end
 
+#pragma mark - Menu Key & Clean Header Controller
+
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARPassthroughWindow *overlayWin;
 @property (nonatomic, strong) ARPassthroughWindow *iconTopWin;
 @property (nonatomic, strong) UIView *dimBackdrop;
 @property (nonatomic, strong) UIView *authCard;
+@property (nonatomic, strong) UIView *headerBanner;
+@property (nonatomic, strong) UILabel *headerTitleLbl;
 @property (nonatomic, strong) UIImageView *logoView;
 @property (nonatomic, strong) UILabel *logoFallbackLbl;
 @property (nonatomic, strong) UITextField *keyInput;
@@ -1087,6 +1121,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 @property (nonatomic, assign) NSInteger tickCounter;
 - (void)showAuthModal;
 - (void)showActiveOverlays;
+- (void)toggleMenuViaOwnIcon;
 @end
 
 @implementation AriosMenuKeyManager
@@ -1179,7 +1214,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARPatchMeemoFrameworkStringsIfPresent();
     NSArray<UIWindow *> *protectedWins = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
+        if ([protectedWins containsObject:w]) continue;
+        ARHideExternalFloatingIconsInView(w, protectedWins);
         ARScanAndReplaceBrandInView(w, protectedWins);
+    }
+    if (_headerBanner) {
+        _headerBanner.hidden = !_menuOpen;
     }
 }
 
@@ -1203,7 +1243,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARSetExternalModMenusVisible(NO, [self protectedWindows]);
 
     [_brandSyncTimer invalidate];
-    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.50
+    _brandSyncTimer = [NSTimer timerWithTimeInterval:0.45
                                               target:self
                                             selector:@selector(onBrandSyncTick:)
                                             userInfo:nil
@@ -1211,14 +1251,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [[NSRunLoop mainRunLoop] addTimer:_brandSyncTimer forMode:NSRunLoopCommonModes];
 
     __weak __typeof__(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf playCenterIntroIfNeeded];
         }
     });
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf evaluateSavedAuthOrShowModal];
@@ -1262,17 +1302,50 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
     CGFloat scale = ARScreenScaleFactor(iconWin.bounds);
     CGFloat sz = 46.0 * scale;
-    ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 22.0, sz, sz)];
+    ARFloatingIconView *icon = [[ARFloatingIconView alloc] initWithFrame:CGRectMake(18.0, 24.0, sz, sz)];
     icon.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
     __weak __typeof__(self) weakSelf = self;
     icon.onTap = ^{
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf) {
-            [strongSelf handleIconTap];
+            [strongSelf toggleMenuViaOwnIcon];
         }
     };
     [iconWin.rootViewController.view addSubview:icon];
     _floatingIcon = icon;
+}
+
+- (void)updateHeaderBannerLayoutForBounds:(CGRect)b scale:(CGFloat)scale {
+    CGFloat bannerW = MIN(260.0 * scale, b.size.width - 120.0);
+    CGFloat bannerH = 28.0 * scale;
+    if (!_headerBanner) {
+        UIView *banner = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - bannerW) * 0.5, 14.0 * scale, bannerW, bannerH)];
+        banner.backgroundColor = ARCardSurfaceColor(0.92);
+        banner.layer.cornerRadius = 8.0;
+        banner.layer.borderWidth = 1.3;
+        banner.layer.borderColor = ARRedTitleColor(0.90).CGColor;
+        banner.userInteractionEnabled = NO;
+        banner.hidden = YES;
+        banner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8.0, 0.0, bannerW - 16.0, bannerH)];
+        lbl.text = ARMenuFullTitleText();
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textColor = ARRedTitleColor(1.0);
+        lbl.font = [UIFont monospacedSystemFontOfSize:13.0 * scale weight:UIFontWeightBlack];
+        lbl.adjustsFontSizeToFitWidth = YES;
+        lbl.minimumScaleFactor = 0.75;
+        lbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [banner addSubview:lbl];
+        _headerTitleLbl = lbl;
+
+        [[self overlayWindow].rootViewController.view addSubview:banner];
+        _headerBanner = banner;
+    } else {
+        _headerBanner.frame = CGRectMake((b.size.width - bannerW) * 0.5, 14.0 * scale, bannerW, bannerH);
+        _headerTitleLbl.text = ARMenuFullTitleText();
+    }
+    _headerBanner.hidden = !_menuOpen;
 }
 
 - (void)evaluateSavedAuthOrShowModal {
@@ -1307,6 +1380,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         if (strongSelf->_authCard) {
             strongSelf->_authCard.frame = ARAuthCardFrameForBounds(b);
         }
+        [strongSelf updateHeaderBannerLayoutForBounds:b scale:scale];
         if (strongSelf->_authorized && strongSelf->_expiryLbl) {
             CGFloat lblW = 350.0 * scale;
             CGFloat lblH = 18.0 * scale;
@@ -1352,6 +1426,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     _liveTimer = nil;
     [_expiryLbl removeFromSuperview];
     _expiryLbl = nil;
+    [_headerBanner removeFromSuperview];
+    _headerBanner = nil;
     [self hideFloatingIcon];
 }
 
@@ -1362,11 +1438,11 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGFloat scale = ARScreenScaleFactor(b);
 
     NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
-    CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
+    CGFloat w = MIN(260.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
 
     UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0 * scale, w, h)];
-    popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.92];
+    popup.backgroundColor = ARCardSurfaceColor(0.94);
     popup.layer.cornerRadius = 10.0;
     popup.layer.borderWidth = 1.2;
     popup.layer.borderColor = ARRedTitleColor(0.90).CGColor;
@@ -1376,12 +1452,12 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     ARApplyNeonPulse(popup.layer, ARRedTitleColor(0.85), NO);
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 0.0, w - 20.0, h)];
-    lbl.text = cleanMsg;
+    lbl.text = [NSString stringWithFormat:@"%@ • %@", ARMenuFullTitleText(), cleanMsg];
     lbl.textAlignment = NSTextAlignmentCenter;
     lbl.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:1.0 alpha:0.98];
-    lbl.font = [UIFont systemFontOfSize:12.5 * scale weight:UIFontWeightSemibold];
+    lbl.font = [UIFont systemFontOfSize:12.0 * scale weight:UIFontWeightSemibold];
     lbl.adjustsFontSizeToFitWidth = YES;
-    lbl.minimumScaleFactor = 0.8;
+    lbl.minimumScaleFactor = 0.78;
     [popup addSubview:lbl];
 
     [win.rootViewController.view addSubview:popup];
@@ -1391,8 +1467,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         popup.transform = CGAffineTransformIdentity;
     }];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:0.28 animations:^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.26 animations:^{
             popup.alpha = 0.0;
             popup.transform = CGAffineTransformMakeTranslation(0, -10.0);
         } completion:^(BOOL finished) {
@@ -1452,7 +1528,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
     if (!_dimBackdrop) {
         UIView *backdrop = [[UIView alloc] initWithFrame:b];
-        backdrop.backgroundColor = [UIColor colorWithRed:0.03 green:0.02 blue:0.07 alpha:0.45];
+        backdrop.backgroundColor = [UIColor colorWithRed:0.03 green:0.02 blue:0.07 alpha:0.50];
         backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [win.rootViewController.view addSubview:backdrop];
         _dimBackdrop = backdrop;
@@ -1463,7 +1539,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGFloat h = cardRect.size.height;
 
     UIView *card = [[UIView alloc] initWithFrame:cardRect];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.96];
+    card.backgroundColor = ARCardSurfaceColor(0.97);
     card.layer.cornerRadius = 16.0;
     card.layer.borderWidth = 1.6;
     card.layer.borderColor = ARRedTitleColor(0.95).CGColor;
@@ -1471,17 +1547,17 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
     ARApplyNeonPulse(card.layer, ARRedTitleColor(0.90), NO);
 
-    UIView *topNeonBar = [[UIView alloc] initWithFrame:CGRectMake(20, 0, w - 40, 3.0)];
+    UIView *topNeonBar = [[UIView alloc] initWithFrame:CGRectMake(24, 0, w - 48, 3.0)];
     topNeonBar.backgroundColor = ARRedTitleColor(1.0);
     topNeonBar.layer.cornerRadius = 1.5;
     [card addSubview:topNeonBar];
 
-    CGFloat logoSz = 44.0 * scale;
+    CGFloat logoSz = 42.0 * scale;
     UIView *logoWrap = [[UIView alloc] initWithFrame:CGRectMake((w - logoSz) * 0.5, 12 * scale, logoSz, logoSz)];
     logoWrap.layer.cornerRadius = logoSz * 0.5;
     logoWrap.layer.borderWidth = 1.4;
     logoWrap.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-    logoWrap.backgroundColor = [UIColor colorWithRed:0.16 green:0.05 blue:0.10 alpha:0.95];
+    logoWrap.backgroundColor = [UIColor colorWithRed:0.15 green:0.05 blue:0.10 alpha:0.96];
     logoWrap.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
     logoWrap.layer.shadowRadius = 8.0;
     logoWrap.layer.shadowOpacity = 0.85;
@@ -1506,18 +1582,20 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [self fetchPanelLogo];
 
     CGFloat yCursor = (12 * scale) + logoSz + (6 * scale);
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
-    title.text = ARVipBrandText();
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 24 * scale)];
+    title.text = ARMenuFullTitleText();
     title.textColor = ARRedTitleColor(1.0);
-    title.font = [UIFont monospacedSystemFontOfSize:17.0 * scale weight:UIFontWeightBlack];
+    title.font = [UIFont monospacedSystemFontOfSize:17.5 * scale weight:UIFontWeightBlack];
     title.textAlignment = NSTextAlignmentCenter;
+    title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.75;
     title.layer.shadowColor = ARRedTitleColor(1.0).CGColor;
     title.layer.shadowRadius = 8.0;
     title.layer.shadowOpacity = 0.90;
     title.layer.shadowOffset = CGSizeZero;
     [card addSubview:title];
 
-    yCursor += 22 * scale;
+    yCursor += 24 * scale;
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
     sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
     sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
@@ -1531,11 +1609,11 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     tf.placeholder = ARText(@"Key...", @"Key girin...");
     tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
-                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.8]}];
-    tf.backgroundColor = [UIColor colorWithRed:0.13 green:0.08 blue:0.24 alpha:0.95];
+                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.82]}];
+    tf.backgroundColor = ARInputSurfaceColor(0.96);
     tf.layer.cornerRadius = 9.0;
     tf.layer.borderWidth = 1.1;
-    tf.layer.borderColor = ARNeonPurple(0.7).CGColor;
+    tf.layer.borderColor = ARNeonPurple(0.75).CGColor;
     tf.font = [UIFont monospacedSystemFontOfSize:12.2 * scale weight:UIFontWeightMedium];
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -1548,7 +1626,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
         tf.text = remKey;
     }
 
-    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 66, inputH)];
+    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 68, inputH)];
 
     UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     pasteBtn.frame = CGRectMake(2, (inputH - 30) * 0.5, 30, 30);
@@ -1559,7 +1637,7 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
 
     UIButton *eyeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     eyeBtn.frame = CGRectMake(34, (inputH - 30) * 0.5, 30, 30);
-    eyeBtn.tintColor = [UIColor colorWithRed:0.82 green:0.62 blue:1.0 alpha:0.95];
+    eyeBtn.tintColor = [UIColor colorWithRed:0.84 green:0.64 blue:1.0 alpha:0.95];
     [eyeBtn setImage:ARSysIcon(@"eye", @"👁") forState:UIControlStateNormal];
     [eyeBtn addTarget:self action:@selector(toggleKeyVisibility) forControlEvents:UIControlEventTouchUpInside];
     [rightBox addSubview:eyeBtn];
@@ -1574,14 +1652,14 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     [card addSubview:tf];
     _keyInput = tf;
 
-    yCursor += inputH + (4 * scale);
-    CGFloat remH = 18 * scale;
+    yCursor += inputH + (6 * scale);
+    CGFloat remH = 20 * scale;
     UIButton *remBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    remBtn.frame = CGRectMake(18, yCursor, MIN(160.0 * scale, w - 36), remH);
+    remBtn.frame = CGRectMake(18, yCursor, MIN(170.0 * scale, w - 36), remH);
     remBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateNormal];
     [remBtn setTitleColor:ARNeonBright(0.98) forState:UIControlStateSelected];
-    remBtn.titleLabel.font = [UIFont systemFontOfSize:10.0 * scale weight:UIFontWeightSemibold];
+    remBtn.titleLabel.font = [UIFont systemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
     [remBtn addTarget:self action:@selector(enforceRememberMeChecked) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:remBtn];
     _rememberBtn = remBtn;
@@ -1590,21 +1668,21 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     yCursor += remH + (8 * scale);
     UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     loginBtn.frame = CGRectMake(18, yCursor, w - 36, 38 * scale);
-    loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.94];
+    loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.95];
     loginBtn.layer.cornerRadius = 9.0;
     loginBtn.layer.borderWidth = 1.2;
     loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
     [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
     [loginBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.2 * scale weight:UIFontWeightBold];
+    loginBtn.titleLabel.font = [UIFont systemFontOfSize:13.5 * scale weight:UIFontWeightBold];
     [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:loginBtn];
 
-    yCursor += (38 * scale) + (14.0 * scale);
+    yCursor += (38 * scale) + (12.0 * scale);
     CGFloat tgW = MIN(176.0 * scale, w - 56.0);
     UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
-    tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.92];
+    tgBtn.backgroundColor = ARInputSurfaceColor(0.94);
     tgBtn.layer.cornerRadius = 8.0;
     tgBtn.layer.borderWidth = 1.0;
     tgBtn.layer.borderColor = ARNeonPurple(0.75).CGColor;
@@ -1703,7 +1781,13 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     NSString *base = AREndpointBaseURL();
-    if (base.length == 0) return;
+    if (base.length == 0) {
+        if (!silent) {
+            [self setStatusMessage:ARText(@"Endpoint hash mismatch", @"Endpoint doğrulanamadı")
+                             color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
+        }
+        return;
+    }
 
     NSString *udid = ARDeviceUUID();
     NSString *encKey  = [key stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: key;
@@ -1856,6 +1940,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
+    [self updateHeaderBannerLayoutForBounds:b scale:scale];
+
     CGFloat lblW = 350.0 * scale;
     CGFloat lblH = 18.0 * scale;
     CGFloat lblY = b.size.height - lblH - 10.0;
@@ -1936,7 +2022,8 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 }
 
-- (void)handleIconTap {
+// Sadece bizim ikona basinca menuyu acip kapatir
+- (void)toggleMenuViaOwnIcon {
     if (!_authorized) {
         [self hideFloatingIcon];
         [self showAuthModal];
@@ -1944,15 +2031,24 @@ static void ARPlayGlassConvergeTitle(UIView *hostView, CGFloat scale) {
     }
 
     [self ensureFloatingIconVisible];
-    // Single tap toggles menu state immediately: open -> volume down, close -> volume up
     _menuOpen = !_menuOpen;
+
     UIWindow *win = [self overlayWindow];
-    CGPoint iconCenter = _floatingIcon ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view] : CGPointMake(40.0, 40.0);
+    CGFloat scale = ARScreenScaleFactor(win.bounds);
+    [self updateHeaderBannerLayoutForBounds:win.bounds scale:scale];
+
+    CGPoint iconCenter = _floatingIcon
+        ? [_floatingIcon.superview convertPoint:_floatingIcon.center toView:win.rootViewController.view]
+        : CGPointMake(40.0, 40.0);
 
     ARApplyExternalModMenuState(_menuOpen, [self protectedWindows], YES);
     ARSpawnGlassShatterInView(win.rootViewController.view, iconCenter, ARRedTitleColor(1.0), _menuOpen ? 14 : 10);
 
     [self ensureFloatingIconVisible];
+}
+
+- (void)handleIconTap {
+    [self toggleMenuViaOwnIcon];
 }
 
 - (void)dealloc {
@@ -1980,4 +2076,55 @@ static void AriosEntry(void) {
         ARScheduleLaunchInit();
     }];
     ARScheduleLaunchInit();
+}
+
+// ============================================================================
+// Single-Tap Own Icon Toggle Controller
+// ============================================================================
+
+@interface ARGestureAndSingleTapController : NSObject
+@property (nonatomic, assign) BOOL installed;
++ (instancetype)shared;
+- (void)installGestureTriggers;
+- (void)toggleMenuStateOnce;
+@end
+
+@implementation ARGestureAndSingleTapController
+
++ (instancetype)shared {
+    static ARGestureAndSingleTapController *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[ARGestureAndSingleTapController alloc] init];
+    });
+    return inst;
+}
+
+- (void)toggleMenuStateOnce {
+    [[AriosMenuKeyManager shared] toggleMenuViaOwnIcon];
+}
+
+- (void)installGestureTriggers {
+    _installed = YES;
+}
+
+@end
+
+@interface AriosMenuKeyManager (SingleTapOverride)
+- (void)handleIconTap;
+@end
+
+@implementation AriosMenuKeyManager (SingleTapOverride)
+
+- (void)handleIconTap {
+    [self toggleMenuViaOwnIcon];
+}
+
+@end
+
+__attribute__((constructor))
+static void ARBootstrapSingleTapController(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[ARGestureAndSingleTapController shared] installGestureTriggers];
+    });
 }
