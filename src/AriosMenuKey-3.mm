@@ -414,6 +414,16 @@ static BOOL ARViewOrSubtreeContainsCrackText(UIView *view) {
     return NO;
 }
 
+static void ARHideSublayersRecursive(CALayer *layer) {
+    if (!layer) return;
+    layer.hidden = YES;
+    layer.opacity = 0.0f;
+    layer.contents = nil;
+    for (CALayer *sub in layer.sublayers) {
+        ARHideSublayersRecursive(sub);
+    }
+}
+
 static BOOL ARIsFakeOrCrackIconView(UIView *view) {
     if (!view) return NO;
     NSString *cls = [NSStringFromClass([view class]) lowercaseString];
@@ -426,12 +436,16 @@ static BOOL ARIsFakeOrCrackIconView(UIView *view) {
     if (ARViewOrSubtreeContainsCrackText(view)) {
         return YES;
     }
-    // Kenarda duran küçük yüzen/yatay crack rozet veya ikon katmanlarını yakala
+    // Kenarda veya ekranda duran küçük yüzen/yatay crack rozet veya ikon katmanlarını yakala
     CGFloat w = view.frame.size.width;
     CGFloat h = view.frame.size.height;
-    BOOL smallFloating = (w > 12.0 && w <= 120.0 && h > 12.0 && h <= 120.0);
-    if (smallFloating && ([cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"] || [cls containsString:@"badge"] || [cls containsString:@"float"])) {
-        return YES;
+    BOOL smallBadgeOrIcon = (w > 10.0 && w <= 160.0 && h > 10.0 && h <= 160.0);
+    if (smallBadgeOrIcon && ([view isKindOfClass:[UIImageView class]] || [view isKindOfClass:[UIButton class]] ||
+        [cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"] ||
+        [cls containsString:@"badge"] || [cls containsString:@"float"] || [cls containsString:@"view"])) {
+        if (view.window && view.window.windowLevel >= UIWindowLevelNormal) {
+            return YES;
+        }
     }
     return NO;
 }
@@ -462,6 +476,10 @@ static void ARRemoveFakeAndCrackIconsInView(UIView *parentView, NSArray<UIWindow
             sub.hidden = YES;
             sub.alpha = 0.0;
             sub.userInteractionEnabled = NO;
+            if ([sub isKindOfClass:[UIImageView class]]) {
+                ((UIImageView *)sub).image = nil;
+            }
+            ARHideSublayersRecursive(sub.layer);
             [sub removeFromSuperview];
             continue;
         }
@@ -840,13 +858,11 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)openWebKeyPageWithPrefill:(NSString *)keyVal {
-    // Key zaten geçerliyse asla siteye yönlendirme
     if (_authorized || [self hasValidSavedSession]) return;
     if (_redirecting) return;
 
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    // Tek sekme / üst üste sekme açılmasını engellemek için minimum 4 saniye bekleme kilidi
-    if ((now - _lastRedirectTs) < 4.0) return;
+    if ((now - _lastRedirectTs) < 5.0) return;
 
     _redirecting = YES;
     _lastRedirectTs = now;
@@ -858,7 +874,7 @@ static CGFloat ARScale(CGRect b) {
         __weak __typeof__(self) weakSelf = self;
         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) {
             (void)ok;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 __strong __typeof__(weakSelf) strongSelf = weakSelf;
                 if (strongSelf) strongSelf->_redirecting = NO;
             });
@@ -878,7 +894,6 @@ static CGFloat ARScale(CGRect b) {
     NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
     BOOL localValid = (keyVal.length > 0 && fallbackExpTs > nowTs);
 
-    // Eğer key daha önce onaylandıysa ve süresi dolmadıysa, ağ gecikmesinde oyundan atma veya siteye yönlendirme
     if (localValid) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
         [self activateActiveStateWithMenuOpen:openMenuOnSuccess];
@@ -963,7 +978,6 @@ static CGFloat ARScale(CGRect b) {
                 return;
             }
 
-            // Ağ hatası veya geçici timeout varsa ve key'in süresi henüz dolmadıysa session'ı koru ve siteye yönlendirme
             if (fallbackExpTs > currentNow) {
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
                 [strongSelf activateActiveStateWithMenuOpen:openMenuOnSuccess];
@@ -1156,6 +1170,9 @@ static CGFloat ARScale(CGRect b) {
     }
     if (_authorized && _menuOpen) {
         ARSetExternalModMenusVisible(YES, prot);
+        [self showExpiryAndIcon];
+    } else if (!_authorized) {
+        ARSetExternalModMenusVisible(NO, prot);
     }
     if (ARIsDebuggerAttached() || ARHasProxyEnabled()) {
         ARClearSessionVault();
