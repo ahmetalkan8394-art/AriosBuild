@@ -349,7 +349,7 @@ static void ARInstallHooks(void) {
     });
 }
 
-#pragma mark - 4. Fake Icon Removal & Menu Visibility Toggle
+#pragma mark - 4. Fake Crack Icon Removal & ImGui/Meemo Menu Trigger
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
@@ -378,12 +378,13 @@ static BOOL ARIsProtectedOwnView(UIView *view, NSArray<UIWindow *> *protectedWin
     return NO;
 }
 
-static BOOL ARIsFakeOrExternalIconView(UIView *view) {
+static BOOL ARIsFakeOrCrackIconView(UIView *view) {
     if (!view) return NO;
     NSString *cls = [NSStringFromClass([view class]) lowercaseString];
-    if ([cls containsString:@"icon"] || [cls containsString:@"taphandler"] ||
-        [cls containsString:@"crack"] || [cls containsString:@"fack"] ||
-        [cls containsString:@"fake"] || [cls containsString:@"float"]) {
+    if ([cls containsString:@"fack"] || [cls containsString:@"crack"] ||
+        [cls containsString:@"fake"] || [cls containsString:@"taphandler"] ||
+        [cls containsString:@"floaticon"] || [cls containsString:@"menuicon"] ||
+        [cls containsString:@"imguiicon"] || [cls containsString:@"meemoicon"]) {
         return YES;
     }
     if ([view isKindOfClass:[UIButton class]]) {
@@ -392,13 +393,30 @@ static BOOL ARIsFakeOrExternalIconView(UIView *view) {
             return YES;
         }
     }
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *txt = [((UILabel *)view).text lowercaseString] ?: @"";
+        if ([txt containsString:@"crack"] || [txt containsString:@"fack"] || [txt containsString:@"fake"]) {
+            return YES;
+        }
+    }
+    // Küçük yüzen ikon/buton katmanlarını (crack/floating icon) yakala
+    if (view.frame.size.width > 16.0 && view.frame.size.width <= 96.0 &&
+        view.frame.size.height > 16.0 && view.frame.size.height <= 96.0) {
+        if ([cls containsString:@"icon"] || [cls containsString:@"btn"] || [cls containsString:@"button"]) {
+            return YES;
+        }
+    }
     return NO;
 }
 
 static BOOL ARIsExternalModMenuView(NSString *name) {
     if (name.length == 0) return NO;
+    NSString *low = [name lowercaseString];
+    if ([low containsString:@"crack"] || [low containsString:@"fack"] || [low containsString:@"taphandler"]) {
+        return NO;
+    }
     NSArray<NSString *> *tokens = @[
-        @"Menu", @"ImGui", @"Meemo", @"PauseGuard", @"HideFunsion",
+        @"Menu", @"ImGui", @"MeemoApp", @"Meemo", @"PauseGuard", @"HideFunsion",
         @"FTNotificationIndicator", @"FTToastIndicator", @"ESPOverlay",
         @"ShowDemoWindow", @"MyHelpMenu", @"ARVIPP", @"VIPP", @"RCHax", @"RCHX"
     ];
@@ -408,25 +426,25 @@ static BOOL ARIsExternalModMenuView(NSString *name) {
     return NO;
 }
 
-static void ARRemoveFakeAndExternalIconsInView(UIView *parentView, NSArray<UIWindow *> *protectedWindows) {
+static void ARRemoveFakeAndCrackIconsInView(UIView *parentView, NSArray<UIWindow *> *protectedWindows) {
     if (!parentView) return;
     NSArray<UIView *> *subs = [parentView.subviews copy];
     for (UIView *sub in subs) {
         if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
-        if (ARIsFakeOrExternalIconView(sub)) {
+        if (ARIsFakeOrCrackIconView(sub)) {
             sub.hidden = YES;
             sub.alpha = 0.0;
             sub.userInteractionEnabled = NO;
             [sub removeFromSuperview];
             continue;
         }
-        ARRemoveFakeAndExternalIconsInView(sub, protectedWindows);
+        ARRemoveFakeAndCrackIconsInView(sub, protectedWindows);
     }
 }
 
 static void ARToggleExternalMenusInView(UIView *parentView, BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     if (!parentView) return;
-    ARRemoveFakeAndExternalIconsInView(parentView, protectedWindows);
+    ARRemoveFakeAndCrackIconsInView(parentView, protectedWindows);
     for (UIView *sub in parentView.subviews) {
         if (ARIsProtectedOwnView(sub, protectedWindows)) continue;
         NSString *subCls = NSStringFromClass([sub class]);
@@ -445,19 +463,93 @@ static void ARToggleExternalMenusInView(UIView *parentView, BOOL visible, NSArra
 static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     for (UIWindow *w in ARAllAppWindows()) {
         if ([protectedWindows containsObject:w]) continue;
+        ARRemoveFakeAndCrackIconsInView(w, protectedWindows);
         NSString *wCls = NSStringFromClass([w class]);
         BOOL isModWin = (w.windowLevel > UIWindowLevelNormal + 1.0) || ARIsExternalModMenuView(wCls);
         if (isModWin) {
             w.hidden = !visible;
             w.alpha = visible ? 1.0 : 0.0;
             w.userInteractionEnabled = visible;
+            if (visible) {
+                [w makeKeyAndVisible];
+            }
         }
         ARToggleExternalMenusInView(w, visible, protectedWindows);
     }
 }
 
+static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
+    NSArray<NSString *> *classCandidates = @[
+        @"MeemoApp", @"Meemo", @"ImGuiLoad", @"ImGuiMenu", @"ImGuiDrawView",
+        @"MenuManager", @"ModMenu", @"RCHaxMenu", @"RCHXMenu", @"ARVIPPMenu", @"VIPPMenu"
+    ];
+    NSArray<NSString *> *factorySelectors = @[
+        @"share", @"shared", @"sharedInstance", @"defaultInstance", @"instance", @"getInstance"
+    ];
+    NSArray<NSString *> *openSelectors = visible
+        ? @[@"show", @"showMenu", @"open", @"openMenu", @"setMenuShow:", @"setShowMenu:", @"setIsShow:", @"setVisible:", @"toggleMenu"]
+        : @[@"hide", @"hideMenu", @"close", @"closeMenu", @"dismiss"];
+
+    for (NSString *clsName in classCandidates) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+
+        for (NSString *selName in openSelectors) {
+            SEL s = NSSelectorFromString(selName);
+            if ([cls respondsToSelector:s]) {
+                if ([selName hasSuffix:@":"]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(cls, s, visible);
+                } else {
+                    ((void (*)(id, SEL))objc_msgSend)(cls, s);
+                }
+            }
+        }
+
+        for (NSString *fsName in factorySelectors) {
+            SEL fs = NSSelectorFromString(fsName);
+            if (![cls respondsToSelector:fs]) continue;
+            id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
+            if (!inst) continue;
+
+            for (NSString *selName in openSelectors) {
+                SEL s = NSSelectorFromString(selName);
+                if ([inst respondsToSelector:s]) {
+                    if ([selName hasSuffix:@":"]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, s, visible);
+                    } else {
+                        ((void (*)(id, SEL))objc_msgSend)(inst, s);
+                    }
+                }
+            }
+
+            // Yaygın BOOL property isimleri: isShow, showMenu, menuOpen, isOpen, visible
+            NSArray<NSString *> *boolProps = @[@"isShow", @"showMenu", @"menuOpen", @"isOpen", @"visible"];
+            for (NSString *prop in boolProps) {
+                NSString *setterName = [NSString stringWithFormat:@"set%@%@:",
+                                        [[prop substringToIndex:1] uppercaseString],
+                                        [prop substringFromIndex:1]];
+                SEL setSel = NSSelectorFromString(setterName);
+                if ([inst respondsToSelector:setSel]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(inst, setSel, visible);
+                }
+            }
+        }
+    }
+
+    // Global C sembolü veya ImGui bayrağı üzerinden tetikleme denemesi
+    void *symOpen = dlsym(RTLD_DEFAULT, visible ? "ShowImGuiMenu" : "HideImGuiMenu");
+    if (symOpen) {
+        ((void (*)(void))symOpen)();
+    }
+    void *symToggle = dlsym(RTLD_DEFAULT, "ToggleImGuiMenu");
+    if (symToggle && visible) {
+        ((void (*)(void))symToggle)();
+    }
+}
+
 static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
+    ARInvokeImGuiAndMeemoMenu(visible);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         AVAudioSession *session = [AVAudioSession sharedInstance];
@@ -478,20 +570,10 @@ static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindo
     [[NSNotificationCenter defaultCenter] postNotificationName:(visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification")
                                                         object:nil];
 
-    for (NSString *clsName in @[@"ImGuiLoad", @"MenuManager", @"ModMenu", @"ImGuiMenu", @"RCHaxMenu", @"RCHXMenu", @"ARVIPPMenu"]) {
-        Class cls = NSClassFromString(clsName);
-        if (!cls) continue;
-        for (NSString *factorySel in @[@"share", @"shared", @"sharedInstance"]) {
-            SEL fs = NSSelectorFromString(factorySel);
-            if ([cls respondsToSelector:fs]) {
-                id inst = ((id (*)(id, SEL))objc_msgSend)(cls, fs);
-                SEL targetSel = NSSelectorFromString(visible ? @"show" : @"hide");
-                if (inst && [inst respondsToSelector:targetSel]) {
-                    ((void (*)(id, SEL))objc_msgSend)(inst, targetSel);
-                }
-            }
-        }
-    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ARSetExternalModMenusVisible(visible, protectedWindows);
+        ARInvokeImGuiAndMeemoMenu(visible);
+    });
 }
 
 static CGFloat ARScale(CGRect b) {
@@ -704,7 +786,7 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)openWebKeyPageWithPrefill:(NSString *)keyVal {
-    if (_redirecting) return;
+    if (_redirecting || _authorized) return;
     _redirecting = YES;
     NSString *encKey = [keyVal ?: @"" stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
     NSString *encDev = [ARDeviceUUID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
@@ -713,7 +795,7 @@ static CGFloat ARScale(CGRect b) {
     if (url) {
         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:^(BOOL ok) {
             (void)ok;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 self->_redirecting = NO;
             });
         }];
@@ -722,10 +804,27 @@ static CGFloat ARScale(CGRect b) {
     }
 }
 
-- (void)verifyKeyViaCheckAPI:(NSString *)keyVal fallbackExpTs:(NSTimeInterval)fallbackExpTs openMenuOnSuccess:(BOOL)openMenuOnSuccess {
+- (BOOL)isLocalSessionStillValid:(NSString *)keyVal expTs:(NSTimeInterval)expTs {
+    if (keyVal.length == 0) return NO;
+    if (expTs <= 0) return NO;
+    return (expTs > [[NSDate date] timeIntervalSince1970]);
+}
+
+- (void)verifyKeyViaCheckAPI:(NSString *)keyVal fallbackExpTs:(NSTimeInterval)fallbackExpTs openMenuOnSuccess:(BOOL)openMenuOnSuccess allowWebRedirect:(BOOL)allowWebRedirect {
+    NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
+    BOOL localValid = (keyVal.length > 0 && fallbackExpTs > nowTs);
+
+    // Eğer key daha önce onaylandıysa ve süresi dolmadıysa, ağ gecikmesinde oyundan atma
+    if (localValid && !allowWebRedirect) {
+        _expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
+        [self activateActiveStateWithMenuOpen:openMenuOnSuccess];
+    }
+
     if (keyVal.length == 0) {
         [self hideAllUI];
-        [self openWebKeyPageWithPrefill:@""];
+        if (allowWebRedirect) {
+            [self openWebKeyPageWithPrefill:@""];
+        }
         return;
     }
 
@@ -734,8 +833,10 @@ static CGFloat ARScale(CGRect b) {
     NSString *fullUrl = [NSString stringWithFormat:@"%@%@&device_id=%@&format=json", ARCheckKeyEndpointURL(), encKey, encDev];
     NSURL *url = [NSURL URLWithString:fullUrl];
     if (!url) {
-        [self hideAllUI];
-        [self openWebKeyPageWithPrefill:keyVal];
+        if (!localValid) {
+            [self hideAllUI];
+            if (allowWebRedirect) [self openWebKeyPageWithPrefill:keyVal];
+        }
         return;
     }
 
@@ -743,42 +844,69 @@ static CGFloat ARScale(CGRect b) {
     __weak __typeof__(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         (void)resp;
-        BOOL isValid = NO;
+        BOOL explicitInvalid = NO;
+        BOOL explicitValid = NO;
         NSTimeInterval expTs = fallbackExpTs;
 
         if (!err && data.length > 0) {
             NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([json isKindOfClass:[NSDictionary class]]) {
+                NSString *codeStr = [json[@"code"] isKindOfClass:[NSString class]] ? [json[@"code"] lowercaseString] : @"";
+                NSString *stStr   = [json[@"status"] isKindOfClass:[NSString class]] ? [json[@"status"] lowercaseString] : @"";
                 id vObj = json[@"valid"];
-                NSString *st = [json[@"status"] isKindOfClass:[NSString class]] ? [json[@"status"] lowercaseString] : @"";
-                isValid = ([vObj respondsToSelector:@selector(boolValue)] && [vObj boolValue]) || [st isEqualToString:@"ok"];
-                if (json[@"expires_ts"] && [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)]) {
-                    double apiExp = [json[@"expires_ts"] doubleValue];
-                    if (apiExp > [[NSDate date] timeIntervalSince1970]) {
-                        expTs = apiExp;
+
+                if ([codeStr isEqualToString:@"banned"] || [codeStr isEqualToString:@"expired"] ||
+                    [codeStr isEqualToString:@"inactive"] || [codeStr isEqualToString:@"deleted"] ||
+                    [stStr containsString:@"ban"] || [stStr containsString:@"doldu"] || [stStr containsString:@"silindi"]) {
+                    explicitInvalid = YES;
+                } else if (([vObj respondsToSelector:@selector(boolValue)] && [vObj boolValue]) || [codeStr isEqualToString:@"ok"]) {
+                    explicitValid = YES;
+                    if (json[@"expires_ts"] && [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)]) {
+                        double apiExp = [json[@"expires_ts"] doubleValue];
+                        if (apiExp > [[NSDate date] timeIntervalSince1970]) {
+                            expTs = apiExp;
+                        }
+                    }
+                    if (expTs <= [[NSDate date] timeIntervalSince1970]) {
+                        expTs = [[NSDate date] dateByAddingTimeInterval:(365 * 86400)].timeIntervalSince1970;
                     }
                 }
             }
-        } else if (fallbackExpTs > [[NSDate date] timeIntervalSince1970]) {
-            isValid = YES;
-        }
-
-        if (isValid && expTs <= [[NSDate date] timeIntervalSince1970]) {
-            expTs = [[NSDate date] dateByAddingTimeInterval:(365 * 86400)].timeIntervalSince1970;
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
-            if (isValid && expTs > [[NSDate date] timeIntervalSince1970]) {
+
+            NSTimeInterval currentNow = [[NSDate date] timeIntervalSince1970];
+            if (explicitInvalid) {
+                ARClearSessionVault();
+                [strongSelf hideAllUI];
+                if (allowWebRedirect) {
+                    [strongSelf openWebKeyPageWithPrefill:@""];
+                }
+                return;
+            }
+
+            if (explicitValid && expTs > currentNow) {
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                 ARWriteVault(@"auth_key", keyVal);
                 ARWriteVault(@"auth_udid", ARDeviceUUID());
                 ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
                 [strongSelf activateActiveStateWithMenuOpen:openMenuOnSuccess];
-            } else {
-                ARClearSessionVault();
-                [strongSelf hideAllUI];
+                return;
+            }
+
+            // Ağ hatası veya geçici timeout varsa ve key'in süresi henüz dolmadıysa session'ı koru
+            if (fallbackExpTs > currentNow) {
+                strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
+                [strongSelf activateActiveStateWithMenuOpen:openMenuOnSuccess];
+                return;
+            }
+
+            ARClearSessionVault();
+            [strongSelf hideAllUI];
+            if (allowWebRedirect) {
                 [strongSelf openWebKeyPageWithPrefill:keyVal];
             }
         });
@@ -884,8 +1012,15 @@ static CGFloat ARScale(CGRect b) {
 
 - (void)toggleMenu {
     if (!_authorized) {
-        [self hideAllUI];
-        [self openWebKeyPageWithPrefill:ARReadVault(@"auth_key") ?: @""];
+        NSString *savedKey = ARReadVault(@"auth_key") ?: @"";
+        NSString *savedExp = ARReadVault(@"auth_exp") ?: @"0";
+        NSTimeInterval expTs = [savedExp doubleValue];
+        if (savedKey.length > 0 && expTs > [[NSDate date] timeIntervalSince1970]) {
+            _expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+            [self activateActiveStateWithMenuOpen:YES];
+            return;
+        }
+        [self openWebKeyPageWithPrefill:savedKey];
         return;
     }
     _menuOpen = !_menuOpen;
@@ -911,7 +1046,15 @@ static CGFloat ARScale(CGRect b) {
     }
 
     if (keyParam.length > 0 && [[statusParam lowercaseString] isEqualToString:@"ok"]) {
-        [self verifyKeyViaCheckAPI:keyParam fallbackExpTs:expParam openMenuOnSuccess:openMenuFlag];
+        NSTimeInterval safeExp = (expParam > [[NSDate date] timeIntervalSince1970])
+            ? expParam
+            : [[NSDate date] dateByAddingTimeInterval:(365 * 86400)].timeIntervalSince1970;
+        _expiresAt = [NSDate dateWithTimeIntervalSince1970:safeExp];
+        ARWriteVault(@"auth_key", keyParam);
+        ARWriteVault(@"auth_udid", ARDeviceUUID());
+        ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", safeExp]);
+        [self activateActiveStateWithMenuOpen:openMenuFlag];
+        [self verifyKeyViaCheckAPI:keyParam fallbackExpTs:safeExp openMenuOnSuccess:openMenuFlag allowWebRedirect:NO];
     } else {
         [self hideAllUI];
         [self openWebKeyPageWithPrefill:keyParam ?: @""];
@@ -927,14 +1070,13 @@ static CGFloat ARScale(CGRect b) {
     NSString *savedExp = ARReadVault(@"auth_exp");
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
 
-    if (!_authorized || savedKey.length == 0 || expTs <= [[NSDate date] timeIntervalSince1970]) {
+    if (savedKey.length > 0 && expTs > [[NSDate date] timeIntervalSince1970]) {
+        _expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+        [self activateActiveStateWithMenuOpen:_menuOpen];
+        [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:_menuOpen allowWebRedirect:NO];
+    } else {
         [self hideAllUI];
         [self openWebKeyPageWithPrefill:savedKey ?: @""];
-    } else {
-        [self showExpiryAndIcon];
-        if (_menuOpen) {
-            ARTriggerMenuState(YES, [self protectedWindows]);
-        }
     }
 }
 
@@ -943,7 +1085,10 @@ static CGFloat ARScale(CGRect b) {
     NSArray<UIWindow *> *prot = [self protectedWindows];
     for (UIWindow *w in ARAllAppWindows()) {
         if ([prot containsObject:w]) continue;
-        ARRemoveFakeAndExternalIconsInView(w, prot);
+        ARRemoveFakeAndCrackIconsInView(w, prot);
+    }
+    if (_authorized && _menuOpen) {
+        ARSetExternalModMenusVisible(YES, prot);
     }
     if (ARIsDebuggerAttached() || ARHasProxyEnabled()) {
         ARClearSessionVault();
@@ -981,7 +1126,9 @@ static CGFloat ARScale(CGRect b) {
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
 
     if (savedKey.length > 0 && expTs > [[NSDate date] timeIntervalSince1970]) {
-        [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:NO];
+        _expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+        [self activateActiveStateWithMenuOpen:YES];
+        [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:YES allowWebRedirect:NO];
     } else {
         [self openWebKeyPageWithPrefill:savedKey ?: @""];
     }
