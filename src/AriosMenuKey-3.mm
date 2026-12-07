@@ -629,11 +629,40 @@ static void ARFireGotItButtonIfPresentInView(UIView *view) {
     }
 }
 
+static void ARDispatchStarOrGotItTapFallback(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
+    if (!visible) return;
+    for (UIWindow *w in ARAllAppWindows()) {
+        if ([protectedWindows containsObject:w]) continue;
+        CGRect b = w.bounds;
+        if (b.size.width <= 0 || b.size.height <= 0) continue;
+        // Yıldız ikonunun ekrandaki orta-sağ bölgesi ile Got it butonunun sol-üst pencere bölgesi için güvenli dokunma hedefi
+        NSArray<NSValue *> *pts = @[
+            [NSValue valueWithCGPoint:CGPointMake(b.size.width * 0.62, b.size.height * 0.42)],
+            [NSValue valueWithCGPoint:CGPointMake(190.0, 215.0)]
+        ];
+        for (NSValue *pv in pts) {
+            CGPoint pt = [pv CGPointValue];
+            UIView *hit = [w hitTest:pt withEvent:nil];
+            if (hit && !ARIsProtectedOwnView(hit, protectedWindows) && !ARViewHasCrackKeyword(hit)) {
+                if ([hit isKindOfClass:[UIControl class]]) {
+                    [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
+                }
+                for (UIGestureRecognizer *gr in hit.gestureRecognizers) {
+                    if ([gr isKindOfClass:[UITapGestureRecognizer class]] && gr.enabled) {
+                        gr.state = UIGestureRecognizerStateRecognized;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void ARInvokeImGuiAndMeemoMenu(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     for (UIWindow *w in ARAllAppWindows()) {
         if ([protectedWindows containsObject:w]) continue;
         ARFireGotItButtonIfPresentInView(w);
     }
+    ARDispatchStarOrGotItTapFallback(visible, protectedWindows);
 
     typedef void (*VoidMsgSend)(id, SEL);
     typedef void (*BoolMsgSend)(id, SEL, BOOL);
