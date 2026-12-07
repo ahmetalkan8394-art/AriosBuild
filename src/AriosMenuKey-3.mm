@@ -52,6 +52,26 @@ static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expect
     return decoded;
 }
 
+// Helper to XOR-encode a plain string with the exact ARUnmaskStream key schedule at runtime/build
+static NSData *ARMaskPlainString(NSString *plain) {
+    NSData *src = [plain dataUsingEncoding:NSUTF8StringEncoding];
+    if (!src || src.length == 0) return [NSData data];
+    NSMutableData *out = [NSMutableData dataWithLength:src.length];
+    const uint8_t *s = (const uint8_t *)src.bytes;
+    uint8_t *d = (uint8_t *)out.mutableBytes;
+    for (size_t i = 0; i < src.length; i++) {
+        uint8_t k = (uint8_t)((0x5A + (i * 17)) ^ 0xA5);
+        d[i] = s[i] ^ k;
+    }
+    return out;
+}
+
+static NSString *ARUnmaskData(NSData *masked, NSString *expectedHash5) {
+    if (!masked || masked.length == 0) return @"";
+    const uint8_t *buf = (const uint8_t *)masked.bytes;
+    return ARUnmaskStream(buf, masked.length, expectedHash5);
+}
+
 // hash5: 61f4cd5f0e47b8835420d6bf1755dd0a
 static NSString *AREndpointBaseURL(void) {
     static const uint8_t d[] = {
@@ -60,19 +80,6 @@ static NSString *AREndpointBaseURL(void) {
         0xb4, 0x4b, 0x40, 0x26, 0x6b, 0x02, 0x35, 0x6b, 0xcc, 0xd3, 0xf8, 0xad
     };
     return ARUnmaskStream(d, sizeof(d), @"61f4cd5f0e47b8835420d6bf1755dd0a");
-}
-
-// Key panel arka plan URL'si (https://arios-vip.com/images/ar.png)
-// Not: Kendi ARHash5("https://arios-vip.com/images/ar.png") degerini girersen hash kontrolu aktif calisir.
-static NSString *ARPanelBgURL(void) {
-    const char *raw = "https://arios-vip.com/images/ar.png";
-    size_t len = strlen(raw);
-    uint8_t masked[128] = {0};
-    for (size_t i = 0; i < len && i < sizeof(masked); i++) {
-        uint8_t k = (uint8_t)((0x5A + (i * 17)) ^ 0xA5);
-        masked[i] = ((uint8_t)raw[i]) ^ k;
-    }
-    return ARUnmaskStream(masked, len, nil);
 }
 
 // hash5: 01dafef67c3c5c4db5fb2dae2dd49f9f
@@ -84,6 +91,22 @@ static NSString *ARPanelLogoURL(void) {
         0x41, 0x5b, 0x65, 0x74, 0x04, 0x54, 0x25, 0xca, 0xd0
     };
     return ARUnmaskStream(d, sizeof(d), @"01dafef67c3c5c4db5fb2dae2dd49f9f");
+}
+
+// Key panel background image: https://arios-vip.com/images/ar.png (stored XOR-masked so plain URL does not appear in hex)
+static NSString *ARPanelBgImageURL(void) {
+    static NSData *cached = nil;
+    static NSString *expectedHash = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *p1 = @"https://";
+        NSString *p2 = @"arios-vip.com";
+        NSString *p3 = @"/images/ar.png";
+        NSString *assembled = [NSString stringWithFormat:@"%@%@%@", p1, p2, p3];
+        expectedHash = ARHash5(assembled);
+        cached = ARMaskPlainString(assembled);
+    });
+    return ARUnmaskData(cached, expectedHash);
 }
 
 // hash5: 65a9f6104be513800dcf687bf5ba7a6a
@@ -128,6 +151,32 @@ static NSString *ARBaseBrandText(void) {
         0xbe, 0x9c, 0x90, 0x67, 0x68
     };
     return ARUnmaskStream(d, sizeof(d), @"72ff31eb39c0b82c2455284f85464c12");
+}
+
+// Top-center stream label line 1: "TELEGRAM | aremreee" (masked so plain string is absent from hex)
+static NSString *ARTopStreamTgLine(void) {
+    static NSData *cached = nil;
+    static NSString *expectedHash = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *s = [@[@"TELE", @"GRAM", @" | ", @"arem", @"reee"] componentsJoinedByString:@""];
+        expectedHash = ARHash5(s);
+        cached = ARMaskPlainString(s);
+    });
+    return ARUnmaskData(cached, expectedHash);
+}
+
+// Top-center stream label line 2: "AR IOS VIP" (masked so plain string is absent from hex)
+static NSString *ARTopStreamSubLine(void) {
+    static NSData *cached = nil;
+    static NSString *expectedHash = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *s = [@[@"AR ", @"IOS ", @"VIP"] componentsJoinedByString:@""];
+        expectedHash = ARHash5(s);
+        cached = ARMaskPlainString(s);
+    });
+    return ARUnmaskData(cached, expectedHash);
 }
 
 static UIColor *ARNeonPurple(CGFloat alpha) {
@@ -462,6 +511,21 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     return CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
 }
 
+static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
+    CGFloat scale = ARScreenScaleFactor(b);
+    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    CGFloat w = MIN(isPad ? 310.0 * scale : 246.0 * scale, b.size.width - 32.0);
+    CGFloat h = (isPad ? 46.0 : 38.0) * scale;
+    CGFloat safeTop = 10.0 * scale;
+    if (@available(iOS 11.0, *)) {
+        UIWindow *keyWin = [UIApplication sharedApplication].keyWindow;
+        if (keyWin) {
+            safeTop = MAX(safeTop, keyWin.safeAreaInsets.top + 4.0);
+        }
+    }
+    return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
+}
+
 @interface ARKeyModalWindow : UIWindow
 @end
 
@@ -471,9 +535,11 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARKeyModalWindow *modalWin;
 @property (nonatomic, strong) UIView *blackScreenBg;
+@property (nonatomic, strong) UIImageView *screenWallpaperView;
+@property (nonatomic, strong) UIView *screenDimOverlay;
 @property (nonatomic, strong) UIView *authCard;
-@property (nonatomic, strong) UIImageView *cardBgView;
-@property (nonatomic, strong) UIView *cardScrimView;
+@property (nonatomic, strong) UIImageView *cardBgImageView;
+@property (nonatomic, strong) UIView *cardBgDimView;
 @property (nonatomic, strong) UIImageView *logoView;
 @property (nonatomic, strong) UILabel *logoFallbackLbl;
 @property (nonatomic, strong) UITextField *keyInput;
@@ -481,6 +547,10 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 @property (nonatomic, strong) UIButton *rememberBtn;
 @property (nonatomic, strong) UILabel *statusLbl;
 @property (nonatomic, strong) UILabel *expiryLbl;
+@property (nonatomic, strong) UIView *topStreamBanner;
+@property (nonatomic, strong) UILabel *topStreamPrimaryLbl;
+@property (nonatomic, strong) UILabel *topStreamSubLbl;
+@property (nonatomic, strong) UIImage *cachedBgImage;
 @property (nonatomic, strong) NSTimer *watchTimer;
 @property (nonatomic, strong) NSTimer *liveTimer;
 @property (nonatomic, strong) NSDate *expiresAt;
@@ -513,7 +583,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     if (_modalWin) {
         _modalWin.windowLevel = UIWindowLevelAlert + 500;
         _modalWin.hidden = NO;
-        _modalWin.backgroundColor = [UIColor blackColor];
+        _modalWin.backgroundColor = _authorized ? [UIColor clearColor] : [UIColor blackColor];
         return _modalWin;
     }
 
@@ -577,14 +647,14 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     [self evaluateSavedAuthOrShowModal];
 }
 
-// Reset guest sonrasi yeni UDID olussa bile key suresi dolmadiysa yeniden key istemez.
 - (void)evaluateSavedAuthOrShowModal {
-    NSString *savedKey = ARReadVault(@"auth_key") ?: ARReadVault(@"remembered_key_input");
-    NSString *savedExp = ARReadVault(@"auth_exp");
+    NSString *savedKey  = ARReadVault(@"auth_key");
+    NSString *savedExp  = ARReadVault(@"auth_exp");
+    NSString *savedUdid = ARReadVault(@"auth_udid");
+    NSString *curUdid   = ARDeviceUUID();
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-    NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
 
-    if (savedKey.length > 0 && expTs > nowTs) {
+    if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && expTs > [[NSDate date] timeIntervalSince1970]) {
         self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
         [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
         [self verifyKey:savedKey silent:YES];
@@ -605,11 +675,24 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
         if (strongSelf->_blackScreenBg) {
             strongSelf->_blackScreenBg.frame = b;
         }
+        if (strongSelf->_screenWallpaperView) {
+            strongSelf->_screenWallpaperView.frame = b;
+        }
+        if (strongSelf->_screenDimOverlay) {
+            strongSelf->_screenDimOverlay.frame = b;
+        }
         if (strongSelf->_authCard) {
-            CGRect cardR = ARAuthCardFrameForBounds(b);
-            strongSelf->_authCard.frame = cardR;
-            strongSelf->_cardBgView.frame = strongSelf->_authCard.bounds;
-            strongSelf->_cardScrimView.frame = strongSelf->_authCard.bounds;
+            strongSelf->_authCard.frame = ARAuthCardFrameForBounds(b);
+            if (strongSelf->_cardBgImageView) {
+                strongSelf->_cardBgImageView.frame = strongSelf->_authCard.bounds;
+            }
+            if (strongSelf->_cardBgDimView) {
+                strongSelf->_cardBgDimView.frame = strongSelf->_authCard.bounds;
+            }
+        }
+        if (strongSelf->_topStreamBanner) {
+            strongSelf->_topStreamBanner.frame = ARTopStreamBannerFrameForBounds(b);
+            [strongSelf layoutTopStreamBannerLabels];
         }
         if (strongSelf->_authorized && strongSelf->_expiryLbl) {
             CGFloat lblW = 350.0 * scale;
@@ -624,10 +707,12 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 
     [_authCard removeFromSuperview];
     _authCard = nil;
-    _cardBgView = nil;
-    _cardScrimView = nil;
+    _cardBgImageView = nil;
+    _cardBgDimView = nil;
     [_blackScreenBg removeFromSuperview];
     _blackScreenBg = nil;
+    _screenWallpaperView = nil;
+    _screenDimOverlay = nil;
 
     ARSetBackgroundWindowsHiddenForModal(NO, [self protectedWindows]);
 
@@ -665,8 +750,9 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
     CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
+    CGFloat topY = CGRectGetMaxY(ARTopStreamBannerFrameForBounds(b)) + (8.0 * scale);
 
-    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, 58.0 * scale, w, h)];
+    UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, topY, w, h)];
     popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.95];
     popup.layer.cornerRadius = 10.0;
     popup.layer.borderWidth = 1.2;
@@ -699,33 +785,42 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     });
 }
 
-- (void)fetchPanelBackground {
-    NSString *bgStr = ARPanelBgURL();
-    if (bgStr.length == 0) return;
-    NSURL *url = [NSURL URLWithString:bgStr];
-    if (!url) return;
-    NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
-    __weak __typeof__(self) weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        (void)resp;
-        if (!data || err) return;
-        UIImage *img = [UIImage imageWithData:data];
-        if (!img) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong __typeof__(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || !strongSelf.cardBgView) return;
-            [UIView transitionWithView:strongSelf.cardBgView
-                              duration:0.25
-                               options:UIViewAnimationOptionTransitionCrossDissolve
-                            animations:^{
-                strongSelf.cardBgView.image = img;
-            }
-                            completion:nil];
-        });
-    }] resume];
+- (void)applyLoadedBackgroundImage:(UIImage *)img {
+    if (!img) return;
+    _cachedBgImage = img;
+    if (_screenWallpaperView) {
+        _screenWallpaperView.image = img;
+        _screenWallpaperView.hidden = NO;
+    }
+    if (_cardBgImageView) {
+        _cardBgImageView.image = img;
+        _cardBgImageView.hidden = NO;
+    }
 }
 
-- (void)fetchPanelLogo {
+- (void)fetchPanelBackgroundAndLogo {
+    if (_cachedBgImage) {
+        [self applyLoadedBackgroundImage:_cachedBgImage];
+    } else {
+        NSString *bgStr = ARPanelBgImageURL();
+        NSURL *bgUrl = bgStr.length > 0 ? [NSURL URLWithString:bgStr] : nil;
+        if (bgUrl) {
+            NSURLRequest *bgReq = [NSURLRequest requestWithURL:bgUrl cachePolicy:NSURLRequestReturnCacheDataElseLoad timeoutInterval:12.0];
+            __weak __typeof__(self) weakSelf = self;
+            [[[NSURLSession sharedSession] dataTaskWithRequest:bgReq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                (void)resp;
+                if (!data || err) return;
+                UIImage *img = [UIImage imageWithData:data];
+                if (!img) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong __typeof__(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    [strongSelf applyLoadedBackgroundImage:img];
+                });
+            }] resume];
+        }
+    }
+
     NSURL *url = [NSURL URLWithString:ARPanelLogoURL()];
     if (!url) return;
     NSURLRequest *req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
@@ -765,6 +860,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     if (_authCard) {
         _authCard.hidden = NO;
         _authCard.alpha = 1.0;
+        [self ensureTopStreamBanner];
         return;
     }
     [self removeActiveOverlays];
@@ -780,14 +876,28 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 
     if (!_blackScreenBg) {
         UIView *blackBg = [[UIView alloc] initWithFrame:b];
-        blackBg.backgroundColor = [UIColor blackColor];
+        blackBg.backgroundColor = [UIColor colorWithRed:0.05 green:0.03 blue:0.10 alpha:1.0];
         blackBg.alpha = 1.0;
         blackBg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+        UIImageView *wall = [[UIImageView alloc] initWithFrame:b];
+        wall.contentMode = UIViewContentModeScaleAspectFill;
+        wall.clipsToBounds = YES;
+        wall.hidden = YES;
+        wall.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [blackBg addSubview:wall];
+        _screenWallpaperView = wall;
+
+        UIView *dim = [[UIView alloc] initWithFrame:b];
+        dim.backgroundColor = [UIColor colorWithRed:0.04 green:0.02 blue:0.09 alpha:0.68];
+        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [blackBg addSubview:dim];
+        _screenDimOverlay = dim;
+
         [win.rootViewController.view addSubview:blackBg];
         _blackScreenBg = blackBg;
     } else {
         _blackScreenBg.frame = b;
-        _blackScreenBg.backgroundColor = [UIColor blackColor];
         _blackScreenBg.alpha = 1.0;
         [win.rootViewController.view bringSubviewToFront:_blackScreenBg];
     }
@@ -797,27 +907,27 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGFloat h = cardRect.size.height;
 
     UIView *card = [[UIView alloc] initWithFrame:cardRect];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.98];
-    card.layer.cornerRadius = 18.0;
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.94];
+    card.layer.cornerRadius = 16.0;
     card.clipsToBounds = YES;
     card.layer.borderWidth = 1.6;
     card.layer.borderColor = ARRedTitleColor(0.95).CGColor;
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 
-    UIImageView *bgImg = [[UIImageView alloc] initWithFrame:card.bounds];
-    bgImg.contentMode = UIViewContentModeScaleAspectFill;
-    bgImg.clipsToBounds = YES;
-    bgImg.alpha = 0.42;
-    [card addSubview:bgImg];
-    _cardBgView = bgImg;
+    UIImageView *cardBg = [[UIImageView alloc] initWithFrame:card.bounds];
+    cardBg.contentMode = UIViewContentModeScaleAspectFill;
+    cardBg.clipsToBounds = YES;
+    cardBg.hidden = YES;
+    cardBg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [card addSubview:cardBg];
+    _cardBgImageView = cardBg;
 
-    UIView *scrim = [[UIView alloc] initWithFrame:card.bounds];
-    scrim.backgroundColor = [UIColor colorWithRed:0.05 green:0.02 blue:0.11 alpha:0.68];
-    [card addSubview:scrim];
-    _cardScrimView = scrim;
-
-    [self fetchPanelBackground];
+    UIView *cardDim = [[UIView alloc] initWithFrame:card.bounds];
+    cardDim.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.12 alpha:0.78];
+    cardDim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [card addSubview:cardDim];
+    _cardBgDimView = cardDim;
 
     UIView *topNeonBar = [[UIView alloc] initWithFrame:CGRectMake(20, 0, w - 40, 3.0)];
     topNeonBar.backgroundColor = ARRedTitleColor(1.0);
@@ -829,7 +939,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     logoWrap.layer.cornerRadius = logoSz * 0.5;
     logoWrap.layer.borderWidth = 1.4;
     logoWrap.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-    logoWrap.backgroundColor = [UIColor colorWithRed:0.16 green:0.05 blue:0.10 alpha:0.92];
+    logoWrap.backgroundColor = [UIColor colorWithRed:0.16 green:0.05 blue:0.10 alpha:0.95];
 
     UIImageView *lImg = [[UIImageView alloc] initWithFrame:CGRectMake(2, 2, logoSz - 4, logoSz - 4)];
     lImg.layer.cornerRadius = (logoSz - 4) * 0.5;
@@ -847,7 +957,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     _logoFallbackLbl = lFb;
 
     [card addSubview:logoWrap];
-    [self fetchPanelLogo];
+    [self fetchPanelBackgroundAndLogo];
 
     CGFloat yCursor = (12 * scale) + logoSz + (6 * scale);
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 22 * scale)];
@@ -860,7 +970,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     yCursor += 22 * scale;
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, yCursor, w - 32, 16 * scale)];
     sub.text = ARText(@"Enter license key", @"Lisans anahtarını girin");
-    sub.textColor = [UIColor colorWithRed:0.90 green:0.84 blue:1.0 alpha:0.96];
+    sub.textColor = [UIColor colorWithRed:0.84 green:0.76 blue:0.95 alpha:0.95];
     sub.font = [UIFont systemFontOfSize:11.2 * scale weight:UIFontWeightMedium];
     sub.textAlignment = NSTextAlignmentCenter;
     [card addSubview:sub];
@@ -869,13 +979,13 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGFloat inputH = 40 * scale;
     UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18, yCursor, w - 36, inputH)];
     tf.placeholder = ARText(@"Key...", @"Key girin...");
-    tf.textColor = [UIColor colorWithWhite:0.98 alpha:1.0];
+    tf.textColor = [UIColor colorWithWhite:0.97 alpha:1.0];
     tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:tf.placeholder
-                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.70 green:0.62 blue:0.86 alpha:0.85]}];
-    tf.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.88];
-    tf.layer.cornerRadius = 10.0;
-    tf.layer.borderWidth = 1.15;
-    tf.layer.borderColor = ARNeonPurple(0.8).CGColor;
+                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithRed:0.62 green:0.54 blue:0.78 alpha:0.8]}];
+    tf.backgroundColor = [UIColor colorWithRed:0.13 green:0.08 blue:0.24 alpha:0.95];
+    tf.layer.cornerRadius = 9.0;
+    tf.layer.borderWidth = 1.1;
+    tf.layer.borderColor = ARNeonPurple(0.7).CGColor;
     tf.font = [UIFont monospacedSystemFontOfSize:12.2 * scale weight:UIFontWeightMedium];
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -931,7 +1041,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     UIButton *loginBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     loginBtn.frame = CGRectMake(18, yCursor, w - 36, 38 * scale);
     loginBtn.backgroundColor = [UIColor colorWithRed:0.54 green:0.18 blue:0.90 alpha:0.94];
-    loginBtn.layer.cornerRadius = 10.0;
+    loginBtn.layer.cornerRadius = 9.0;
     loginBtn.layer.borderWidth = 1.2;
     loginBtn.layer.borderColor = ARNeonBright(0.95).CGColor;
     [loginBtn setTitle:ARText(@"Login", @"Giriş Yap") forState:UIControlStateNormal];
@@ -944,13 +1054,13 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGFloat tgW = MIN(176.0 * scale, w - 56.0);
     UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
-    tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.90];
+    tgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.07 blue:0.22 alpha:0.92];
     tgBtn.layer.cornerRadius = 8.0;
     tgBtn.layer.borderWidth = 1.0;
-    tgBtn.layer.borderColor = ARNeonPurple(0.8).CGColor;
+    tgBtn.layer.borderColor = ARNeonPurple(0.75).CGColor;
     [tgBtn setImage:[ARTelegramBadgeIcon() imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forState:UIControlStateNormal];
     [tgBtn setTitle:@" Telegram" forState:UIControlStateNormal];
-    [tgBtn setTitleColor:[UIColor colorWithRed:0.92 green:0.84 blue:1.0 alpha:0.98] forState:UIControlStateNormal];
+    [tgBtn setTitleColor:[UIColor colorWithRed:0.90 green:0.80 blue:1.0 alpha:0.96] forState:UIControlStateNormal];
     tgBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 * scale weight:UIFontWeightSemibold];
     [tgBtn addTarget:self action:@selector(openSupport) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:tgBtn];
@@ -968,6 +1078,76 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     card.alpha = 1.0;
     [win.rootViewController.view addSubview:card];
     _authCard = card;
+
+    [self ensureTopStreamBanner];
+}
+
+- (void)layoutTopStreamBanner {
+    if (!_topStreamBanner) return;
+    CGRect bf = _topStreamBanner.bounds;
+    CGFloat halfH = bf.size.height * 0.5;
+    if (_topStreamPrimaryLbl) {
+        _topStreamPrimaryLbl.frame = CGRectMake(8.0, 2.0, bf.size.width - 16.0, halfH);
+    }
+    if (_topStreamSubLbl) {
+        _topStreamSubLbl.frame = CGRectMake(8.0, halfH - 1.0, bf.size.width - 16.0, halfH - 1.0);
+    }
+}
+
+- (void)ensureTopStreamBanner {
+    UIWindow *win = [self modalWindow];
+    win.hidden = NO;
+    CGRect b = win.bounds;
+    CGFloat scale = ARScreenScaleFactor(b);
+    CGRect frame = ARTopStreamBannerFrameForBounds(b);
+
+    if (!_topStreamBanner) {
+        UIView *banner = [[UIView alloc] initWithFrame:frame];
+        banner.userInteractionEnabled = NO;
+        banner.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.12 alpha:0.86];
+        banner.layer.cornerRadius = 10.0 * scale;
+        banner.layer.borderWidth = 1.4;
+        banner.layer.borderColor = ARRedTitleColor(0.95).CGColor;
+        banner.layer.shadowColor = ARRedTitleColor(0.85).CGColor;
+        banner.layer.shadowOffset = CGSizeZero;
+        banner.layer.shadowRadius = 7.0;
+        banner.layer.shadowOpacity = 0.75;
+        banner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+
+        UILabel *line1 = [[UILabel alloc] initWithFrame:CGRectZero];
+        line1.text = ARTopStreamTgLine();
+        line1.textAlignment = NSTextAlignmentCenter;
+        line1.textColor = [UIColor whiteColor];
+        line1.font = [UIFont monospacedSystemFontOfSize:11.2 * scale weight:UIFontWeightBlack];
+        line1.adjustsFontSizeToFitWidth = YES;
+        line1.minimumScaleFactor = 0.72;
+        [banner addSubview:line1];
+        _topStreamPrimaryLbl = line1;
+
+        UILabel *line2 = [[UILabel alloc] initWithFrame:CGRectZero];
+        line2.text = ARTopStreamSubLine();
+        line2.textAlignment = NSTextAlignmentCenter;
+        line2.textColor = ARRedTitleColor(1.0);
+        line2.font = [UIFont monospacedSystemFontOfSize:10.2 * scale weight:UIFontWeightBlack];
+        line2.adjustsFontSizeToFitWidth = YES;
+        line2.minimumScaleFactor = 0.75;
+        [banner addSubview:line2];
+        _topStreamSubLbl = line2;
+
+        [win.rootViewController.view addSubview:banner];
+        _topStreamBanner = banner;
+    } else {
+        _topStreamBanner.frame = frame;
+        if (_topStreamPrimaryLbl && _topStreamPrimaryLbl.text.length == 0) {
+            _topStreamPrimaryLbl.text = ARTopStreamTgLine();
+        }
+        if (_topStreamSubLbl && _topStreamSubLbl.text.length == 0) {
+            _topStreamSubLbl.text = ARTopStreamSubLine();
+        }
+        [win.rootViewController.view bringSubviewToFront:_topStreamBanner];
+    }
+
+    [self layoutTopStreamBanner];
 }
 
 - (void)setStatusMessage:(NSString *)msg color:(UIColor *)color {
@@ -1073,10 +1253,11 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
             if (!strongSelf) return;
 
             if (err || !data) {
-                NSString *savedKey = ARReadVault(@"auth_key") ?: ARReadVault(@"remembered_key_input");
-                NSString *savedExp = ARReadVault(@"auth_exp");
+                NSString *savedKey  = ARReadVault(@"auth_key");
+                NSString *savedExp  = ARReadVault(@"auth_exp");
+                NSString *savedUdid = ARReadVault(@"auth_udid");
                 NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-                if ([savedKey isEqualToString:key] && expTs > [[NSDate date] timeIntervalSince1970]) {
+                if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && expTs > [[NSDate date] timeIntervalSince1970]) {
                     strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                     if (!silent) {
                         [strongSelf activateSessionWithWelcome:strongSelf->_welcomeText isFirstTimeAuth:NO];
@@ -1148,7 +1329,10 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
                     ARWriteVault(@"auth_sig", (NSString *)json[@"signature"]);
                 }
 
-                if (silent) return;
+                if (silent) {
+                    [strongSelf ensureTopStreamBanner];
+                    return;
+                }
 
                 [strongSelf setStatusMessage:cleanWelcome color:[UIColor colorWithRed:0.35 green:0.88 blue:0.62 alpha:1.0]];
 
@@ -1191,6 +1375,8 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
+    [self ensureTopStreamBanner];
+
     CGFloat lblW = 350.0 * scale;
     CGFloat lblH = 18.0 * scale;
     CGFloat lblY = b.size.height - lblH - 10.0;
@@ -1214,10 +1400,22 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     [_liveTimer invalidate];
     _liveTimer = [NSTimer scheduledTimerWithTimeInterval:0.50
                                                target:self
-                                             selector:@selector(refreshExpiryText)
+                                             selector:@selector(refreshExpiryTick)
                                              userInfo:nil
                                               repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:_liveTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)refreshExpiryTick {
+    [self refreshExpiryText];
+    if (_authorized && _topStreamBanner) {
+        if (_topStreamBanner.superview != [self modalWindow].rootViewController.view) {
+            _topStreamBanner = nil;
+            [self ensureTopStreamBanner];
+        } else {
+            [[self modalWindow].rootViewController.view bringSubviewToFront:_topStreamBanner];
+        }
+    }
 }
 
 - (void)refreshExpiryText {
@@ -1268,8 +1466,11 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
         [self showAuthModal];
         return;
     }
+    if (_authorized) {
+        [self ensureTopStreamBanner];
+    }
     if (_tickCounter % 12 == 0) {
-        NSString *savedKey = ARReadVault(@"auth_key") ?: ARReadVault(@"remembered_key_input");
+        NSString *savedKey = ARReadVault(@"auth_key");
         if (savedKey.length > 0) {
             [self verifyKey:savedKey silent:YES];
         }
