@@ -52,7 +52,7 @@ static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expect
     return decoded;
 }
 
-// Helper to XOR-encode a plain string with the exact ARUnmaskStream key schedule at runtime/build
+// Helper to XOR-encode a plain string with the exact ARUnmaskStream key schedule
 static NSData *ARMaskPlainString(NSString *plain) {
     NSData *src = [plain dataUsingEncoding:NSUTF8StringEncoding];
     if (!src || src.length == 0) return [NSData data];
@@ -442,6 +442,21 @@ static void ARSetBackgroundWindowsHiddenForModal(BOOL hideBg, NSArray<UIWindow *
     }
 }
 
+static CGFloat ARCurrentTopSafeInset(void) {
+    if (@available(iOS 11.0, *)) {
+        for (UIWindow *w in ARAllAppWindows()) {
+            if (w.isKeyWindow && w.safeAreaInsets.top > 0) {
+                return w.safeAreaInsets.top;
+            }
+        }
+        UIWindow *first = [ARAllAppWindows() firstObject];
+        if (first && first.safeAreaInsets.top > 0) {
+            return first.safeAreaInsets.top;
+        }
+    }
+    return 0.0;
+}
+
 #pragma mark - UI Helpers
 
 static UIImage *ARSysIcon(NSString *sfName, NSString *fallbackGlyph) {
@@ -516,13 +531,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat w = MIN(isPad ? 310.0 * scale : 246.0 * scale, b.size.width - 32.0);
     CGFloat h = (isPad ? 46.0 : 38.0) * scale;
-    CGFloat safeTop = 10.0 * scale;
-    if (@available(iOS 11.0, *)) {
-        UIWindow *keyWin = [UIApplication sharedApplication].keyWindow;
-        if (keyWin) {
-            safeTop = MAX(safeTop, keyWin.safeAreaInsets.top + 4.0);
-        }
-    }
+    CGFloat safeTop = MAX(10.0 * scale, ARCurrentTopSafeInset() + 4.0);
     return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
 }
 
@@ -560,6 +569,8 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 @property (nonatomic, assign) NSInteger tickCounter;
 - (void)showAuthModal;
 - (void)showActiveOverlays;
+- (void)layoutTopStreamBanner;
+- (void)ensureTopStreamBanner;
 @end
 
 @implementation AriosMenuKeyManager
@@ -692,7 +703,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
         }
         if (strongSelf->_topStreamBanner) {
             strongSelf->_topStreamBanner.frame = ARTopStreamBannerFrameForBounds(b);
-            [strongSelf layoutTopStreamBannerLabels];
+            [strongSelf layoutTopStreamBanner];
         }
         if (strongSelf->_authorized && strongSelf->_expiryLbl) {
             CGFloat lblW = 350.0 * scale;
