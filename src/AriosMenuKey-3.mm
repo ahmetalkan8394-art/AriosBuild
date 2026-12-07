@@ -84,7 +84,7 @@ static NSString *ARBaseBrandText(void) {
     return @"AR";
 }
 
-#pragma mark - 2. Palette, Istanbul Time & Keychain Helpers
+#pragma mark - 2. Palette, Istanbul Time & Keychain Helpers (UDID Kayıt Yok)
 
 static UIColor *ARNeonPurple(CGFloat alpha) {
     return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
@@ -172,19 +172,16 @@ static void ARDeleteVaultKey(NSString *key) {
 }
 
 static void ARClearSessionVault(void) {
-    for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_udid"]) {
+    for (NSString *k in @[@"auth_key", @"auth_exp"]) {
         ARDeleteVaultKey(k);
     }
 }
 
-static NSString *ARDeviceUUID(void) {
-    NSString *existing = ARReadVault(@"udid_token");
-    if (existing.length > 0) return existing;
+// UDID Keychain'e kaydedilmiyor; anlık üretilip sadece istek parametresi olarak gönderiliyor.
+static NSString *ARCurrentSessionDeviceID(void) {
     NSString *idfv = [UIDevice currentDevice].identifierForVendor.UUIDString ?: [[NSUUID UUID] UUIDString];
     NSString *clean = [[idfv stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
-    NSString *fresh = [NSString stringWithFormat:@"UDID-%@", clean];
-    ARWriteVault(@"udid_token", fresh);
-    return fresh;
+    return [NSString stringWithFormat:@"UDID-%@", clean];
 }
 
 #pragma mark - 3. Brand Replacement & Safe Crack Blocker
@@ -311,7 +308,6 @@ static BOOL ARProcessCallbackURLDirect(NSURL *url) {
         NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
         NSTimeInterval safeExp = (expParam > nowTs) ? expParam : (nowTs + (365 * 86400));
         ARWriteVault(@"auth_key", keyParam);
-        ARWriteVault(@"auth_udid", ARDeviceUUID());
         ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", safeExp]);
     }
 
@@ -580,7 +576,7 @@ static void ARSetExternalModMenusVisible(BOOL visible, NSArray<UIWindow *> *prot
 static BOOL ARMethodTakesSingleBool(Method m) {
     if (!m) return NO;
     unsigned int argCount = method_getNumberOfArguments(m);
-    if (argCount != 3) return NO; // self, _cmd, bool
+    if (argCount != 3) return NO;
     char argType[32] = {0};
     method_getArgumentType(m, 2, argType, sizeof(argType));
     return (argType[0] == _C_BOOL || argType[0] == _C_CHR || argType[0] == _C_INT);
@@ -961,7 +957,7 @@ static CGFloat ARScale(CGRect b) {
     _lastRedirectTs = now;
 
     NSString *encKey = [keyVal ?: @"" stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
-    NSString *encDev = [ARDeviceUUID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
+    NSString *encDev = [ARCurrentSessionDeviceID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
     NSString *full = [NSString stringWithFormat:@"%@%@&device_id=%@", ARWebLoginPageURL(), encKey, encDev];
     NSURL *url = [NSURL URLWithString:full];
     if (url) {
@@ -979,23 +975,17 @@ static CGFloat ARScale(CGRect b) {
 }
 
 - (void)verifyKeyViaCheckAPI:(NSString *)keyVal fallbackExpTs:(NSTimeInterval)fallbackExpTs openMenuOnSuccess:(BOOL)openMenuOnSuccess allowWebRedirect:(BOOL)allowWebRedirect {
-    NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
-    BOOL localValid = (keyVal.length > 0 && fallbackExpTs > nowTs);
-
-    if (localValid) {
-        _expiresAt = [NSDate dateWithTimeIntervalSince1970:fallbackExpTs];
-        [self activateActiveStateWithMenuOpen:openMenuOnSuccess];
-    }
-
     if (keyVal.length == 0) {
-        if (!localValid && allowWebRedirect && !_authorized) {
+        ARClearSessionVault();
+        [self hideAllUI];
+        if (allowWebRedirect) {
             [self openWebKeyPageWithPrefill:@""];
         }
         return;
     }
 
     NSString *encKey = [keyVal stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
-    NSString *encDev = [ARDeviceUUID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
+    NSString *encDev = [ARCurrentSessionDeviceID() stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @"";
     NSString *fullUrl = [NSString stringWithFormat:@"%@%@&device_id=%@&format=json", ARCheckKeyEndpointURL(), encKey, encDev];
     NSURL *url = [NSURL URLWithString:fullUrl];
     if (!url) return;
@@ -1017,7 +1007,9 @@ static CGFloat ARScale(CGRect b) {
 
                 if ([codeStr isEqualToString:@"banned"] || [codeStr isEqualToString:@"expired"] ||
                     [codeStr isEqualToString:@"inactive"] || [codeStr isEqualToString:@"deleted"] ||
-                    [stStr containsString:@"ban"] || [stStr containsString:@"doldu"] || [stStr containsString:@"silindi"]) {
+                    [codeStr isEqualToString:@"not_found"] ||
+                    [stStr containsString:@"ban"] || [stStr containsString:@"doldu"] ||
+                    [stStr containsString:@"silindi"] || [stStr containsString:@"bulunamadı"]) {
                     explicitInvalid = YES;
                 } else if (([vObj respondsToSelector:@selector(boolValue)] && [vObj boolValue]) || [codeStr isEqualToString:@"ok"]) {
                     explicitValid = YES;
@@ -1051,7 +1043,6 @@ static CGFloat ARScale(CGRect b) {
             if (explicitValid && expTs > currentNow) {
                 strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
                 ARWriteVault(@"auth_key", keyVal);
-                ARWriteVault(@"auth_udid", ARDeviceUUID());
                 ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
                 [strongSelf activateActiveStateWithMenuOpen:openMenuOnSuccess];
                 return;
@@ -1221,10 +1212,8 @@ static CGFloat ARScale(CGRect b) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:safeExp];
         _redirecting = NO;
         ARWriteVault(@"auth_key", keyParam);
-        ARWriteVault(@"auth_udid", ARDeviceUUID());
         ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", safeExp]);
         [self activateActiveStateWithMenuOpen:openMenuFlag];
-        [self verifyKeyViaCheckAPI:keyParam fallbackExpTs:safeExp openMenuOnSuccess:openMenuFlag allowWebRedirect:NO];
     } else if (!_authorized && ![self hasValidSavedSession]) {
         [self openWebKeyPageWithPrefill:keyParam ?: @""];
     }
@@ -1256,10 +1245,10 @@ static CGFloat ARScale(CGRect b) {
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
         [self activateActiveStateWithMenuOpen:YES];
         [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:YES allowWebRedirect:NO];
-    } else if (!_authorized) {
-        [self openWebKeyPageWithPrefill:savedKey ?: @""];
     } else {
-        [self showExpiryAndIcon];
+        ARClearSessionVault();
+        [self hideAllUI];
+        [self openWebKeyPageWithPrefill:@""];
     }
 }
 
@@ -1337,8 +1326,9 @@ static CGFloat ARScale(CGRect b) {
         [self activateActiveStateWithMenuOpen:YES];
         [self verifyKeyViaCheckAPI:savedKey fallbackExpTs:expTs openMenuOnSuccess:YES allowWebRedirect:NO];
     } else {
+        ARClearSessionVault();
         [self hideAllUI];
-        [self openWebKeyPageWithPrefill:savedKey ?: @""];
+        [self openWebKeyPageWithPrefill:@""];
     }
 }
 
