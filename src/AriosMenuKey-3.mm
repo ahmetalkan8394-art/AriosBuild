@@ -217,13 +217,56 @@ static BOOL ARHasProxyEnabled(void) {
     return ([proxySettings[@"HTTPEnable"] boolValue] || [proxySettings[@"HTTPSEnable"] boolValue]);
 }
 
+#pragma mark - Isolated Vault (Immune to MeemoApp Reset Guest)
+
+static NSString *ARIsolatedServiceName(void) {
+    NSString *base = ARVaultService();
+    NSString *salt = ARHash5(@"ar_iso_guard_v3");
+    return [NSString stringWithFormat:@"%@.%@", base.length > 0 ? base : @"arios", [salt substringToIndex:12]];
+}
+
+static NSString *ARIsolatedMirrorPath(void) {
+    NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *baseDir = [paths firstObject] ?: NSTemporaryDirectory();
+    NSString *folderName = [NSString stringWithFormat:@".ar_guard_%@", [ARHash5(@"arios_iso_store") substringToIndex:12]];
+    NSString *dir = [baseDir stringByAppendingPathComponent:folderName];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir stringByAppendingPathComponent:@"state.plist"];
+}
+
+static NSMutableDictionary *ARLoadMirrorDict(void) {
+    NSString *p = ARIsolatedMirrorPath();
+    NSDictionary *raw = [NSDictionary dictionaryWithContentsOfFile:p];
+    return [raw isKindOfClass:[NSDictionary class]] ? [raw mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+static void ARSaveMirrorValue(NSString *hashedKey, NSString *val) {
+    if (hashedKey.length == 0) return;
+    NSMutableDictionary *dict = ARLoadMirrorDict();
+    if (val.length > 0) {
+        dict[hashedKey] = val;
+    } else {
+        [dict removeObjectForKey:hashedKey];
+    }
+    [dict writeToFile:ARIsolatedMirrorPath() atomically:YES];
+}
+
+static NSString *ARReadMirrorValue(NSString *hashedKey) {
+    if (hashedKey.length == 0) return nil;
+    NSDictionary *dict = ARLoadMirrorDict();
+    id v = dict[hashedKey];
+    return ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) ? (NSString *)v : nil;
+}
+
 static NSString *ARReadVault(NSString *key) {
-    NSString *srv = ARVaultService();
+    NSString *srv = ARIsolatedServiceName();
     if (srv.length == 0 || key.length == 0) return nil;
+    NSString *acc = ARHash5(key);
+
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: ARHash5(key),
+        (__bridge id)kSecAttrAccount: acc,
         (__bridge id)kSecReturnData: @YES,
         (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
     };
@@ -231,13 +274,21 @@ static NSString *ARReadVault(NSString *key) {
     if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &outRef) == errSecSuccess && outRef) {
         NSData *data = (__bridge_transfer NSData *)outRef;
         NSString *val = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (val.length > 0) return val;
+        if (val.length > 0) {
+            ARSaveMirrorValue(acc, val);
+            return val;
+        }
+    }
+
+    NSString *mirrored = ARReadMirrorValue(acc);
+    if (mirrored.length > 0) {
+        return mirrored;
     }
     return nil;
 }
 
 static void ARWriteVault(NSString *key, NSString *val) {
-    NSString *srv = ARVaultService();
+    NSString *srv = ARIsolatedServiceName();
     if (!val || srv.length == 0 || key.length == 0) return;
     NSString *acc = ARHash5(key);
     NSData *data = [val dataUsingEncoding:NSUTF8StringEncoding];
@@ -258,19 +309,23 @@ static void ARWriteVault(NSString *key, NSString *val) {
         (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     };
     SecItemAdd((__bridge CFDictionaryRef)addQ, NULL);
+    ARSaveMirrorValue(acc, val);
 }
 
 static void ARDeleteVaultKey(NSString *key) {
-    NSString *srv = ARVaultService();
+    NSString *srv = ARIsolatedServiceName();
     if (srv.length == 0 || key.length == 0) return;
+    NSString *acc = ARHash5(key);
     NSDictionary *delQ = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: srv,
-        (__bridge id)kSecAttrAccount: ARHash5(key)
+        (__bridge id)kSecAttrAccount: acc
     };
     SecItemDelete((__bridge CFDictionaryRef)delQ);
+    ARSaveMirrorValue(acc, nil);
 }
 
+// Only called on genuine expiration, explicit server rejection/ban, or debugger detection; never by MeemoApp guest reset.
 static void ARClearSessionVault(void) {
     for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
         ARDeleteVaultKey(k);
@@ -642,17 +697,12 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 }
 
 - (BOOL)hasShownWelcomeOnce {
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"arios_welcomed_once"]) {
-        return YES;
-    }
     NSString *v = ARReadVault(@"welcomed_once");
     if (!v) return NO;
     return [[v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] isEqualToString:@"1"];
 }
 
 - (void)markWelcomeShownOnce {
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"arios_welcomed_once"];
-    [[NSUserDefaults standardUserDefaults] synchronize];
     ARWriteVault(@"welcomed_once", @"1");
 }
 
@@ -852,8 +902,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 }
 
 - (void)enforceRememberMeChecked {
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"arios_remember_me"];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+    ARWriteVault(@"remember_me_checked", @"1");
     if (_rememberBtn) {
         _rememberBtn.selected = YES;
         [_rememberBtn setTitle:ARText(@"☑ Remember Me", @"☑ Beni Hatırla") forState:UIControlStateNormal];
@@ -1343,6 +1392,30 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                     [innerSelf activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
+                // Keep locally cached valid key during a temporary non-final guest reset glitch unless server explicitly rejects/bans/expires
+                BOOL explicitRejection = ([code isEqualToString:@"expired"] ||
+                                          [code isEqualToString:@"banned"] ||
+                                          [code isEqualToString:@"revoked"] ||
+                                          [code isEqualToString:@"invalid"] ||
+                                          [code isEqualToString:@"device_limit_reached"] ||
+                                          [status containsString:@"süresi"] ||
+                                          [status containsString:@"ban"] ||
+                                          [status containsString:@"geçersiz"]);
+                NSString *savedKey = ARReadVault(@"auth_key");
+                NSString *savedExp = ARReadVault(@"auth_exp");
+                NSTimeInterval savedExpTs = savedExp ? [savedExp doubleValue] : 0;
+                BOOL localStillValid = (!explicitRejection &&
+                                      savedKey.length > 0 &&
+                                      savedExpTs > [[NSDate date] timeIntervalSince1970]);
+
+                if (localStillValid) {
+                    strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:savedExpTs];
+                    if (silent) {
+                        [strongSelf activateSessionWithWelcome:strongSelf->_welcomeText isFirstTimeAuth:NO];
+                    }
+                    return;
+                }
+
                 ARClearSessionVault();
                 NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
                 if ([code isEqualToString:@"expired"] || [status containsString:@"süresi"]) {
