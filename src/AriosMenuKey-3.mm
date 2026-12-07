@@ -84,7 +84,7 @@ static NSString *ARBaseBrandText(void) {
     return @"AR";
 }
 
-#pragma mark - 2. Palette, Istanbul Time & Keychain Helpers (UDID Kayıt Yok)
+#pragma mark - 2. Palette, Istanbul Time & Full Keychain Wipe (UDID Kayıt Yok)
 
 static UIColor *ARNeonPurple(CGFloat alpha) {
     return [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:alpha];
@@ -171,13 +171,39 @@ static void ARDeleteVaultKey(NSString *key) {
     SecItemDelete((__bridge CFDictionaryRef)delQ);
 }
 
-static void ARClearSessionVault(void) {
-    for (NSString *k in @[@"auth_key", @"auth_exp"]) {
-        ARDeleteVaultKey(k);
+static void ARWipeAllKeychainEntries(void) {
+    NSString *srv = ARVaultService();
+    for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_udid", @"udid_token", @"saved_key", @"key", @"exp"]) {
+        if (srv.length > 0) {
+            NSDictionary *qHashed = @{
+                (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                (__bridge id)kSecAttrService: srv,
+                (__bridge id)kSecAttrAccount: ARHash5(k)
+            };
+            SecItemDelete((__bridge CFDictionaryRef)qHashed);
+
+            NSDictionary *qRaw = @{
+                (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                (__bridge id)kSecAttrService: srv,
+                (__bridge id)kSecAttrAccount: k
+            };
+            SecItemDelete((__bridge CFDictionaryRef)qRaw);
+        }
+    }
+    if (srv.length > 0) {
+        NSDictionary *qServiceAll = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: srv
+        };
+        SecItemDelete((__bridge CFDictionaryRef)qServiceAll);
     }
 }
 
-// UDID Keychain'e kaydedilmiyor; anlık üretilip sadece istek parametresi olarak gönderiliyor.
+static void ARClearSessionVault(void) {
+    ARWipeAllKeychainEntries();
+}
+
+// UDID hiçbir yere kaydedilmez; yalnızca anlık istek parametresi olarak üretilir.
 static NSString *ARCurrentSessionDeviceID(void) {
     NSString *idfv = [UIDevice currentDevice].identifierForVendor.UUIDString ?: [[NSUUID UUID] UUIDString];
     NSString *clean = [[idfv stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
@@ -305,6 +331,7 @@ static BOOL ARProcessCallbackURLDirect(NSURL *url) {
     }
 
     if (keyParam.length > 0 && [[statusParam lowercaseString] isEqualToString:@"ok"]) {
+        ARWipeAllKeychainEntries();
         NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
         NSTimeInterval safeExp = (expParam > nowTs) ? expParam : (nowTs + (365 * 86400));
         ARWriteVault(@"auth_key", keyParam);
@@ -474,7 +501,7 @@ static void ARInstallHooks(void) {
     });
 }
 
-#pragma mark - 5. Safe Crack Removal & Signature-Verified Menu Trigger
+#pragma mark - 5. Safe Crack Removal & Got-It / Menu Trigger
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
@@ -587,7 +614,27 @@ static BOOL ARMethodTakesNoArgs(Method m) {
     return (method_getNumberOfArguments(m) == 2);
 }
 
-static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
+static void ARFireGotItButtonIfPresentInView(UIView *view) {
+    if (!view || ![view isKindOfClass:[UIView class]]) return;
+    if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)view;
+        NSString *title = [btn titleForState:UIControlStateNormal] ?: @"";
+        if ([[title lowercaseString] containsString:@"got it"]) {
+            [btn sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return;
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        ARFireGotItButtonIfPresentInView(sub);
+    }
+}
+
+static void ARInvokeImGuiAndMeemoMenu(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
+    for (UIWindow *w in ARAllAppWindows()) {
+        if ([protectedWindows containsObject:w]) continue;
+        ARFireGotItButtonIfPresentInView(w);
+    }
+
     typedef void (*VoidMsgSend)(id, SEL);
     typedef void (*BoolMsgSend)(id, SEL, BOOL);
     typedef id (*IdMsgSend)(id, SEL);
@@ -658,7 +705,7 @@ static void ARInvokeImGuiAndMeemoMenu(BOOL visible) {
 
 static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindows) {
     ARSetExternalModMenusVisible(visible, protectedWindows);
-    ARInvokeImGuiAndMeemoMenu(visible);
+    ARInvokeImGuiAndMeemoMenu(visible, protectedWindows);
 
     [[NSNotificationCenter defaultCenter] postNotificationName:(visible ? @"AriosShowMenuNotification" : @"AriosHideMenuNotification")
                                                         object:nil];
@@ -666,7 +713,7 @@ static void ARTriggerMenuState(BOOL visible, NSArray<UIWindow *> *protectedWindo
     NSArray<UIWindow *> *safeProt = [protectedWindows copy];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         ARSetExternalModMenusVisible(visible, safeProt);
-        ARInvokeImGuiAndMeemoMenu(visible);
+        ARInvokeImGuiAndMeemoMenu(visible, safeProt);
     });
 }
 
@@ -1207,6 +1254,7 @@ static CGFloat ARScale(CGRect b) {
     }
 
     if (keyParam.length > 0 && [[statusParam lowercaseString] isEqualToString:@"ok"]) {
+        ARWipeAllKeychainEntries();
         NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
         NSTimeInterval safeExp = (expParam > nowTs) ? expParam : (nowTs + (365 * 86400));
         _expiresAt = [NSDate dateWithTimeIntervalSince1970:safeExp];
