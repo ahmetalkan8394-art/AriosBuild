@@ -52,7 +52,6 @@ static NSString *ARUnmaskStream(const uint8_t *buf, size_t len, NSString *expect
     return decoded;
 }
 
-// Helper to XOR-encode a plain string with the exact ARUnmaskStream key schedule
 static NSData *ARMaskPlainString(NSString *plain) {
     NSData *src = [plain dataUsingEncoding:NSUTF8StringEncoding];
     if (!src || src.length == 0) return [NSData data];
@@ -99,10 +98,7 @@ static NSString *ARPanelBgImageURL(void) {
     static NSString *expectedHash = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSString *p1 = @"https://";
-        NSString *p2 = @"arios-vip.com";
-        NSString *p3 = @"/images/ar.png";
-        NSString *assembled = [NSString stringWithFormat:@"%@%@%@", p1, p2, p3];
+        NSString *assembled = [@[@"https://", @"arios-vip.com", @"/images/ar.png"] componentsJoinedByString:@""];
         expectedHash = ARHash5(assembled);
         cached = ARMaskPlainString(assembled);
     });
@@ -153,7 +149,7 @@ static NSString *ARBaseBrandText(void) {
     return ARUnmaskStream(d, sizeof(d), @"72ff31eb39c0b82c2455284f85464c12");
 }
 
-// Top-center stream label line 1: "TELEGRAM | aremreee" (masked so plain string is absent from hex)
+// Top-center plain red label line 1: "TELEGRAM | aremreee" (masked so plain string is absent from hex)
 static NSString *ARTopStreamTgLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -166,7 +162,7 @@ static NSString *ARTopStreamTgLine(void) {
     return ARUnmaskData(cached, expectedHash);
 }
 
-// Top-center stream label line 2: "AR IOS VIP" (masked so plain string is absent from hex)
+// Top-center plain red label line 2: "AR IOS VIP" (masked so plain string is absent from hex)
 static NSString *ARTopStreamSubLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -526,26 +522,31 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     return CGRectMake((b.size.width - w) * 0.5, (b.size.height - h) * 0.5, w, h);
 }
 
-static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
+static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     CGFloat scale = ARScreenScaleFactor(b);
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat w = MIN(isPad ? 310.0 * scale : 246.0 * scale, b.size.width - 32.0);
-    CGFloat h = (isPad ? 46.0 : 38.0) * scale;
-    CGFloat safeTop = MAX(10.0 * scale, ARCurrentTopSafeInset() + 4.0);
+    CGFloat w = MIN(isPad ? 300.0 * scale : 240.0 * scale, b.size.width - 24.0);
+    CGFloat h = (isPad ? 42.0 : 34.0) * scale;
+    CGFloat safeTop = MAX(8.0 * scale, ARCurrentTopSafeInset() + 2.0);
     return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
 }
 
 @interface ARKeyModalWindow : UIWindow
+@property (nonatomic, assign) BOOL passTouchesThrough;
 @end
 
 @implementation ARKeyModalWindow
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (_passTouchesThrough) {
+        return NO;
+    }
+    return [super pointInside:point withEvent:event];
+}
 @end
 
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARKeyModalWindow *modalWin;
 @property (nonatomic, strong) UIView *blackScreenBg;
-@property (nonatomic, strong) UIImageView *screenWallpaperView;
-@property (nonatomic, strong) UIView *screenDimOverlay;
 @property (nonatomic, strong) UIView *authCard;
 @property (nonatomic, strong) UIImageView *cardBgImageView;
 @property (nonatomic, strong) UIView *cardBgDimView;
@@ -556,7 +557,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 @property (nonatomic, strong) UIButton *rememberBtn;
 @property (nonatomic, strong) UILabel *statusLbl;
 @property (nonatomic, strong) UILabel *expiryLbl;
-@property (nonatomic, strong) UIView *topStreamBanner;
+@property (nonatomic, strong) UIView *topStreamTextGroup;
 @property (nonatomic, strong) UILabel *topStreamPrimaryLbl;
 @property (nonatomic, strong) UILabel *topStreamSubLbl;
 @property (nonatomic, strong) UIImage *cachedBgImage;
@@ -590,11 +591,23 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     return arr;
 }
 
+- (void)syncModalTouchPassThrough {
+    if (!_modalWin) return;
+    BOOL hasActiveAuthCard = (_authCard != nil && !_authCard.hidden && _authCard.alpha > 0.01 && !_authorized);
+    _modalWin.passTouchesThrough = !hasActiveAuthCard;
+    _modalWin.userInteractionEnabled = hasActiveAuthCard;
+    if (_modalWin.rootViewController && _modalWin.rootViewController.view) {
+        _modalWin.rootViewController.view.userInteractionEnabled = hasActiveAuthCard;
+        _modalWin.rootViewController.view.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
+    }
+    _modalWin.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
+}
+
 - (ARKeyModalWindow *)modalWindow {
     if (_modalWin) {
         _modalWin.windowLevel = UIWindowLevelAlert + 500;
         _modalWin.hidden = NO;
-        _modalWin.backgroundColor = _authorized ? [UIColor clearColor] : [UIColor blackColor];
+        [self syncModalTouchPassThrough];
         return _modalWin;
     }
 
@@ -624,6 +637,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     w.rootViewController = vc;
     w.hidden = NO;
     _modalWin = w;
+    [self syncModalTouchPassThrough];
     return _modalWin;
 }
 
@@ -686,12 +700,6 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
         if (strongSelf->_blackScreenBg) {
             strongSelf->_blackScreenBg.frame = b;
         }
-        if (strongSelf->_screenWallpaperView) {
-            strongSelf->_screenWallpaperView.frame = b;
-        }
-        if (strongSelf->_screenDimOverlay) {
-            strongSelf->_screenDimOverlay.frame = b;
-        }
         if (strongSelf->_authCard) {
             strongSelf->_authCard.frame = ARAuthCardFrameForBounds(b);
             if (strongSelf->_cardBgImageView) {
@@ -701,8 +709,8 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
                 strongSelf->_cardBgDimView.frame = strongSelf->_authCard.bounds;
             }
         }
-        if (strongSelf->_topStreamBanner) {
-            strongSelf->_topStreamBanner.frame = ARTopStreamBannerFrameForBounds(b);
+        if (strongSelf->_topStreamTextGroup) {
+            strongSelf->_topStreamTextGroup.frame = ARTopStreamLabelFrameForBounds(b);
             [strongSelf layoutTopStreamBanner];
         }
         if (strongSelf->_authorized && strongSelf->_expiryLbl) {
@@ -722,15 +730,9 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     _cardBgDimView = nil;
     [_blackScreenBg removeFromSuperview];
     _blackScreenBg = nil;
-    _screenWallpaperView = nil;
-    _screenDimOverlay = nil;
 
     ARSetBackgroundWindowsHiddenForModal(NO, [self protectedWindows]);
-
-    if (_modalWin) {
-        _modalWin.backgroundColor = [UIColor clearColor];
-        _modalWin.rootViewController.view.backgroundColor = [UIColor clearColor];
-    }
+    [self syncModalTouchPassThrough];
 
     [self showActiveOverlays];
 
@@ -761,9 +763,10 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
     CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
-    CGFloat topY = CGRectGetMaxY(ARTopStreamBannerFrameForBounds(b)) + (8.0 * scale);
+    CGFloat topY = CGRectGetMaxY(ARTopStreamLabelFrameForBounds(b)) + (6.0 * scale);
 
     UIView *popup = [[UIView alloc] initWithFrame:CGRectMake((b.size.width - w) * 0.5, topY, w, h)];
+    popup.userInteractionEnabled = NO;
     popup.backgroundColor = [UIColor colorWithRed:0.09 green:0.05 blue:0.17 alpha:0.95];
     popup.layer.cornerRadius = 10.0;
     popup.layer.borderWidth = 1.2;
@@ -796,13 +799,9 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     });
 }
 
-- (void)applyLoadedBackgroundImage:(UIImage *)img {
+- (void)applyLoadedCardBackgroundImage:(UIImage *)img {
     if (!img) return;
     _cachedBgImage = img;
-    if (_screenWallpaperView) {
-        _screenWallpaperView.image = img;
-        _screenWallpaperView.hidden = NO;
-    }
     if (_cardBgImageView) {
         _cardBgImageView.image = img;
         _cardBgImageView.hidden = NO;
@@ -811,7 +810,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 
 - (void)fetchPanelBackgroundAndLogo {
     if (_cachedBgImage) {
-        [self applyLoadedBackgroundImage:_cachedBgImage];
+        [self applyLoadedCardBackgroundImage:_cachedBgImage];
     } else {
         NSString *bgStr = ARPanelBgImageURL();
         NSURL *bgUrl = bgStr.length > 0 ? [NSURL URLWithString:bgStr] : nil;
@@ -826,7 +825,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     __strong __typeof__(weakSelf) strongSelf = weakSelf;
                     if (!strongSelf) return;
-                    [strongSelf applyLoadedBackgroundImage:img];
+                    [strongSelf applyLoadedCardBackgroundImage:img];
                 });
             }] resume];
         }
@@ -871,6 +870,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     if (_authCard) {
         _authCard.hidden = NO;
         _authCard.alpha = 1.0;
+        [self syncModalTouchPassThrough];
         [self ensureTopStreamBanner];
         return;
     }
@@ -878,37 +878,22 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
-    win.backgroundColor = [UIColor blackColor];
-    win.rootViewController.view.backgroundColor = [UIColor blackColor];
     ARSetBackgroundWindowsHiddenForModal(YES, [self protectedWindows]);
+    [self syncModalTouchPassThrough];
 
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
     if (!_blackScreenBg) {
         UIView *blackBg = [[UIView alloc] initWithFrame:b];
-        blackBg.backgroundColor = [UIColor colorWithRed:0.05 green:0.03 blue:0.10 alpha:1.0];
+        blackBg.backgroundColor = [UIColor blackColor];
         blackBg.alpha = 1.0;
         blackBg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-
-        UIImageView *wall = [[UIImageView alloc] initWithFrame:b];
-        wall.contentMode = UIViewContentModeScaleAspectFill;
-        wall.clipsToBounds = YES;
-        wall.hidden = YES;
-        wall.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [blackBg addSubview:wall];
-        _screenWallpaperView = wall;
-
-        UIView *dim = [[UIView alloc] initWithFrame:b];
-        dim.backgroundColor = [UIColor colorWithRed:0.04 green:0.02 blue:0.09 alpha:0.68];
-        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [blackBg addSubview:dim];
-        _screenDimOverlay = dim;
-
         [win.rootViewController.view addSubview:blackBg];
         _blackScreenBg = blackBg;
     } else {
         _blackScreenBg.frame = b;
+        _blackScreenBg.backgroundColor = [UIColor blackColor];
         _blackScreenBg.alpha = 1.0;
         [win.rootViewController.view bringSubviewToFront:_blackScreenBg];
     }
@@ -918,7 +903,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     CGFloat h = cardRect.size.height;
 
     UIView *card = [[UIView alloc] initWithFrame:cardRect];
-    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.94];
+    card.backgroundColor = [UIColor colorWithRed:0.07 green:0.04 blue:0.14 alpha:0.96];
     card.layer.cornerRadius = 16.0;
     card.clipsToBounds = YES;
     card.layer.borderWidth = 1.6;
@@ -926,6 +911,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 
+    // Background image strictly confined inside the key card bounds
     UIImageView *cardBg = [[UIImageView alloc] initWithFrame:card.bounds];
     cardBg.contentMode = UIViewContentModeScaleAspectFill;
     cardBg.clipsToBounds = YES;
@@ -935,7 +921,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     _cardBgImageView = cardBg;
 
     UIView *cardDim = [[UIView alloc] initWithFrame:card.bounds];
-    cardDim.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.12 alpha:0.78];
+    cardDim.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.12 alpha:0.74];
     cardDim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [card addSubview:cardDim];
     _cardBgDimView = cardDim;
@@ -1094,68 +1080,71 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 }
 
 - (void)layoutTopStreamBanner {
-    if (!_topStreamBanner) return;
-    CGRect bf = _topStreamBanner.bounds;
+    if (!_topStreamTextGroup) return;
+    CGRect bf = _topStreamTextGroup.bounds;
     CGFloat halfH = bf.size.height * 0.5;
     if (_topStreamPrimaryLbl) {
-        _topStreamPrimaryLbl.frame = CGRectMake(8.0, 2.0, bf.size.width - 16.0, halfH);
+        _topStreamPrimaryLbl.frame = CGRectMake(0.0, 0.0, bf.size.width, halfH);
     }
     if (_topStreamSubLbl) {
-        _topStreamSubLbl.frame = CGRectMake(8.0, halfH - 1.0, bf.size.width - 16.0, halfH - 1.0);
+        _topStreamSubLbl.frame = CGRectMake(0.0, halfH, bf.size.width, halfH);
     }
 }
 
+// Plain red text only at top-center, no box, no border, no background, non-interactive
 - (void)ensureTopStreamBanner {
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
-    CGRect frame = ARTopStreamBannerFrameForBounds(b);
+    CGRect frame = ARTopStreamLabelFrameForBounds(b);
 
-    if (!_topStreamBanner) {
-        UIView *banner = [[UIView alloc] initWithFrame:frame];
-        banner.userInteractionEnabled = NO;
-        banner.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.12 alpha:0.86];
-        banner.layer.cornerRadius = 10.0 * scale;
-        banner.layer.borderWidth = 1.4;
-        banner.layer.borderColor = ARRedTitleColor(0.95).CGColor;
-        banner.layer.shadowColor = ARRedTitleColor(0.85).CGColor;
-        banner.layer.shadowOffset = CGSizeZero;
-        banner.layer.shadowRadius = 7.0;
-        banner.layer.shadowOpacity = 0.75;
-        banner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    if (!_topStreamTextGroup) {
+        UIView *group = [[UIView alloc] initWithFrame:frame];
+        group.userInteractionEnabled = NO;
+        group.backgroundColor = [UIColor clearColor];
+        group.opaque = NO;
+        group.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+
+        UIColor *redInk = [UIColor colorWithRed:1.0 green:0.08 blue:0.12 alpha:1.0];
 
         UILabel *line1 = [[UILabel alloc] initWithFrame:CGRectZero];
+        line1.userInteractionEnabled = NO;
+        line1.backgroundColor = [UIColor clearColor];
         line1.text = ARTopStreamTgLine();
         line1.textAlignment = NSTextAlignmentCenter;
-        line1.textColor = [UIColor whiteColor];
-        line1.font = [UIFont monospacedSystemFontOfSize:11.2 * scale weight:UIFontWeightBlack];
+        line1.textColor = redInk;
+        line1.font = [UIFont monospacedSystemFontOfSize:11.5 * scale weight:UIFontWeightBlack];
         line1.adjustsFontSizeToFitWidth = YES;
         line1.minimumScaleFactor = 0.72;
-        [banner addSubview:line1];
+        [group addSubview:line1];
         _topStreamPrimaryLbl = line1;
 
         UILabel *line2 = [[UILabel alloc] initWithFrame:CGRectZero];
+        line2.userInteractionEnabled = NO;
+        line2.backgroundColor = [UIColor clearColor];
         line2.text = ARTopStreamSubLine();
         line2.textAlignment = NSTextAlignmentCenter;
-        line2.textColor = ARRedTitleColor(1.0);
-        line2.font = [UIFont monospacedSystemFontOfSize:10.2 * scale weight:UIFontWeightBlack];
+        line2.textColor = redInk;
+        line2.font = [UIFont monospacedSystemFontOfSize:10.5 * scale weight:UIFontWeightBlack];
         line2.adjustsFontSizeToFitWidth = YES;
         line2.minimumScaleFactor = 0.75;
-        [banner addSubview:line2];
+        [group addSubview:line2];
         _topStreamSubLbl = line2;
 
-        [win.rootViewController.view addSubview:banner];
-        _topStreamBanner = banner;
+        [win.rootViewController.view addSubview:group];
+        _topStreamTextGroup = group;
     } else {
-        _topStreamBanner.frame = frame;
+        _topStreamTextGroup.frame = frame;
+        _topStreamTextGroup.backgroundColor = [UIColor clearColor];
+        _topStreamTextGroup.userInteractionEnabled = NO;
         if (_topStreamPrimaryLbl && _topStreamPrimaryLbl.text.length == 0) {
             _topStreamPrimaryLbl.text = ARTopStreamTgLine();
         }
         if (_topStreamSubLbl && _topStreamSubLbl.text.length == 0) {
             _topStreamSubLbl.text = ARTopStreamSubLine();
         }
-        [win.rootViewController.view bringSubviewToFront:_topStreamBanner];
+        [win.rootViewController.view bringSubviewToFront:_topStreamTextGroup];
     }
 
     [self layoutTopStreamBanner];
@@ -1341,6 +1330,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
                 }
 
                 if (silent) {
+                    [strongSelf syncModalTouchPassThrough];
                     [strongSelf ensureTopStreamBanner];
                     return;
                 }
@@ -1383,6 +1373,8 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
     if (!_authorized) return;
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
+    [self syncModalTouchPassThrough];
+
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
 
@@ -1394,6 +1386,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 
     if (!_expiryLbl) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, lblY, lblW, lblH)];
+        lbl.userInteractionEnabled = NO;
         lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
         lbl.textColor = [UIColor colorWithRed:0.92 green:0.86 blue:1.0 alpha:0.95];
         lbl.adjustsFontSizeToFitWidth = YES;
@@ -1419,12 +1412,12 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
 
 - (void)refreshExpiryTick {
     [self refreshExpiryText];
-    if (_authorized && _topStreamBanner) {
-        if (_topStreamBanner.superview != [self modalWindow].rootViewController.view) {
-            _topStreamBanner = nil;
+    if (_authorized && _topStreamTextGroup) {
+        if (_topStreamTextGroup.superview != [self modalWindow].rootViewController.view) {
+            _topStreamTextGroup = nil;
             [self ensureTopStreamBanner];
         } else {
-            [[self modalWindow].rootViewController.view bringSubviewToFront:_topStreamBanner];
+            [[self modalWindow].rootViewController.view bringSubviewToFront:_topStreamTextGroup];
         }
     }
 }
@@ -1478,6 +1471,7 @@ static CGRect ARTopStreamBannerFrameForBounds(CGRect b) {
         return;
     }
     if (_authorized) {
+        [self syncModalTouchPassThrough];
         [self ensureTopStreamBanner];
     }
     if (_tickCounter % 12 == 0) {
