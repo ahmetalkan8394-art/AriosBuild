@@ -535,7 +535,7 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"arios_welcomed_once"]) {
         return YES;
     }
-    return [[ARReadVault(@"welcomed_once") isEqualToString:@"1"];
+    return [[ARReadVault(@"welcomed_once") isEqualToString:@"1"] boolValue];
 }
 
 - (void)markWelcomeShownOnce {
