@@ -92,7 +92,7 @@ static NSString *ARPanelLogoURL(void) {
     return ARUnmaskStream(d, sizeof(d), @"01dafef67c3c5c4db5fb2dae2dd49f9f");
 }
 
-// Key panel background image: https://arios-vip.com/images/ar.png
+// Key panel background image: https://arios-vip.com/images/ar.png (stored XOR-masked so plain URL does not appear in hex)
 static NSString *ARPanelBgImageURL(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -149,7 +149,7 @@ static NSString *ARBaseBrandText(void) {
     return ARUnmaskStream(d, sizeof(d), @"72ff31eb39c0b82c2455284f85464c12");
 }
 
-// Top-center plain red label line 1: "TELEGRAM | aremreee"
+// Top-center plain red label line 1: "TELEGRAM | aremreee" (masked so plain string is absent from hex)
 static NSString *ARTopStreamTgLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -162,7 +162,7 @@ static NSString *ARTopStreamTgLine(void) {
     return ARUnmaskData(cached, expectedHash);
 }
 
-// Top-center plain red label line 2: "AR IOS VIP"
+// Top-center plain red label line 2: "AR IOS VIP" (masked so plain string is absent from hex)
 static NSString *ARTopStreamSubLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -342,24 +342,12 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Targeted RC HAX / RC HX Replacement & Mirror Top Layer Filter
+#pragma mark - Targeted RC HAX / RC HX Replacement
 
 static BOOL g_brandBusy = NO;
 
-static BOOL ARShouldSuppressLegacyBannerText(NSString *str) {
-    if (![str isKindOfClass:[NSString class]] || str.length == 0) return NO;
-    NSString *u = str.uppercaseString;
-    if ([u containsString:@"SHAHIN IOS"] || [u containsString:@"@SHAHINIOS"] || [u containsString:@"SHAHINIOS"]) {
-        return YES;
-    }
-    return NO;
-}
-
 static NSString *ARTransformBrandString(NSString *str) {
     if (![str isKindOfClass:[NSString class]] || str.length == 0) return str;
-    if (ARShouldSuppressLegacyBannerText(str)) {
-        return @"";
-    }
     if (g_brandBusy) return str;
     g_brandBusy = YES;
 
@@ -392,9 +380,6 @@ static NSString *ARTransformBrandString(NSString *str) {
 static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) {
     if (![attr isKindOfClass:[NSAttributedString class]] || attr.length == 0) return attr;
     NSString *plain = attr.string;
-    if (ARShouldSuppressLegacyBannerText(plain)) {
-        return [[NSAttributedString alloc] initWithString:@""];
-    }
     NSString *fixed = ARTransformBrandString(plain);
     if (!fixed || [fixed isEqualToString:plain]) return attr;
 
@@ -411,11 +396,7 @@ static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) 
 static IMP orig_UILabel_setText = NULL;
 static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
     NSString *updated = ARTransformBrandString(text);
-    if (ARShouldSuppressLegacyBannerText(text)) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-        updated = @"";
-    } else if (text && updated && ![updated isEqualToString:text]) {
+    if (text && updated && ![updated isEqualToString:text]) {
         if ([updated containsString:ARVipBrandText()] || [updated isEqualToString:ARBaseBrandText()]) {
             self.textColor = ARRedTitleColor(1.0);
         }
@@ -428,10 +409,6 @@ static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
 static IMP orig_UILabel_setAttributedText = NULL;
 static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttributedString *attrText) {
     NSAttributedString *updated = ARTransformAttributedBrand(attrText);
-    if (attrText && ARShouldSuppressLegacyBannerText(attrText.string)) {
-        self.hidden = YES;
-        self.alpha = 0.0;
-    }
     if (orig_UILabel_setAttributedText) {
         ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, updated);
     }
@@ -480,178 +457,6 @@ static void ARInstallBrandHooks(void) {
         if (mTf2) orig_UITextField_setPlaceholder = method_setImplementation(mTf2, (IMP)hooked_UITextField_setPlaceholder);
     });
 }
-
-#pragma mark - MeemoApp Key Bypass & Menu Toggle Helper
-
-static BOOL ARClassBelongsToMeemoApp(Class cls) {
-    if (!cls) return NO;
-    const char *imgName = class_getImageName(cls);
-    if (!imgName) return NO;
-    NSString *path = [NSString stringWithUTF8String:imgName] ?: @"";
-    return ([path containsString:@"MeemoApp.framework"] || [path hasSuffix:@"/MeemoApp"]);
-}
-
-static void ARDismissOrBypassMeemoKeyView(UIView *view) {
-    if (!view) return;
-    NSString *clsName = NSStringFromClass([view class]).lowercaseString;
-    if (ARClassBelongsToMeemoApp([view class]) ||
-        [clsName containsString:@"key"] ||
-        [clsName containsString:@"auth"] ||
-        [clsName containsString:@"login"] ||
-        [clsName containsString:@"verify"] ||
-        [clsName containsString:@"meemo"]) {
-        BOOL hasKeyUI = ([clsName containsString:@"key"] || [clsName containsString:@"auth"] || [clsName containsString:@"login"] || [clsName containsString:@"verify"]);
-        if (hasKeyUI) {
-            view.hidden = YES;
-            view.alpha = 0.0;
-            view.userInteractionEnabled = NO;
-            [view removeFromSuperview];
-            return;
-        }
-    }
-    for (UIView *sub in [view.subviews copy]) {
-        ARDismissOrBypassMeemoKeyView(sub);
-    }
-}
-
-static void ARAutoBypassMeemoKeySystem(void) {
-    NSArray<UIWindow *> *allWins = nil;
-    NSMutableArray<UIWindow *> *tmp = [NSMutableArray array];
-    UIApplication *app = [UIApplication sharedApplication];
-    if (app) {
-        if (@available(iOS 13.0, *)) {
-            for (UIScene *sc in app.connectedScenes) {
-                if ([sc isKindOfClass:[UIWindowScene class]]) {
-                    for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                        if (w && ![tmp containsObject:w]) [tmp addObject:w];
-                    }
-                }
-            }
-        }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        for (UIWindow *w in app.windows) {
-            if (w && ![tmp containsObject:w]) [tmp addObject:w];
-        }
-#pragma clang diagnostic pop
-    }
-    allWins = tmp;
-
-    for (UIWindow *win in allWins) {
-        if ([NSStringFromClass([win class]) isEqualToString:@"ARKeyModalWindow"]) continue;
-        NSString *wCls = NSStringFromClass([win class]).lowercaseString;
-        if (ARClassBelongsToMeemoApp([win class]) &&
-            ([wCls containsString:@"key"] || [wCls containsString:@"auth"] || [wCls containsString:@"login"])) {
-            win.hidden = YES;
-            win.alpha = 0.0;
-            win.userInteractionEnabled = NO;
-            continue;
-        }
-
-        UIViewController *rootVC = win.rootViewController;
-        if (rootVC) {
-            UIViewController *presented = rootVC.presentedViewController;
-            while (presented) {
-                NSString *pCls = NSStringFromClass([presented class]).lowercaseString;
-                if (ARClassBelongsToMeemoApp([presented class]) ||
-                    [pCls containsString:@"key"] ||
-                    [pCls containsString:@"auth"] ||
-                    [pCls containsString:@"login"] ||
-                    [pCls containsString:@"verify"]) {
-                    [presented dismissViewControllerAnimated:NO completion:nil];
-                }
-                presented = presented.presentedViewController;
-            }
-            if (ARClassBelongsToMeemoApp([rootVC class])) {
-                NSString *rCls = NSStringFromClass([rootVC class]).lowercaseString;
-                if ([rCls containsString:@"key"] || [rCls containsString:@"auth"] || [rCls containsString:@"login"]) {
-                    rootVC.view.hidden = YES;
-                    rootVC.view.alpha = 0.0;
-                }
-            }
-        }
-
-        ARDismissOrBypassMeemoKeyView(win);
-    }
-}
-
-static void ARToggleMeemoMenuWithoutKeyPanel(BOOL forceOpenIfClosed, BOOL allowToggleClose) {
-    ARAutoBypassMeemoKeySystem();
-
-    BOOL foundAndToggled = NO;
-    UIApplication *app = [UIApplication sharedApplication];
-    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
-    if (app) {
-        if (@available(iOS 13.0, *)) {
-            for (UIScene *sc in app.connectedScenes) {
-                if ([sc isKindOfClass:[UIWindowScene class]]) {
-                    for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-                        if (w && ![wins containsObject:w]) [wins addObject:w];
-                    }
-                }
-            }
-        }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        for (UIWindow *w in app.windows) {
-            if (w && ![wins containsObject:w]) [wins addObject:w];
-        }
-#pragma clang diagnostic pop
-    }
-
-    for (UIWindow *win in wins) {
-        if ([NSStringFromClass([win class]) isEqualToString:@"ARKeyModalWindow"]) continue;
-        NSString *wCls = NSStringFromClass([win class]).lowercaseString;
-        if (ARClassBelongsToMeemoApp([win class]) &&
-            ![wCls containsString:@"key"] &&
-            ![wCls containsString:@"auth"] &&
-            ![wCls containsString:@"login"]) {
-            if (win.hidden || win.alpha < 0.1) {
-                win.hidden = NO;
-                win.alpha = 1.0;
-                win.userInteractionEnabled = YES;
-                foundAndToggled = YES;
-            } else if (allowToggleClose && !forceOpenIfClosed) {
-                win.hidden = YES;
-                win.alpha = 0.0;
-                foundAndToggled = YES;
-            }
-        }
-
-        // Look for menu view/controller inside MeemoApp
-        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithArray:win.subviews];
-        while (stack.count > 0) {
-            UIView *v = [stack lastObject];
-            [stack removeLastObject];
-            NSString *vCls = NSStringFromClass([v class]).lowercaseString;
-            if (ARClassBelongsToMeemoApp([v class]) &&
-                ![vCls containsString:@"key"] &&
-                ![vCls containsString:@"auth"] &&
-                ![vCls containsString:@"login"] &&
-                ([vCls containsString:@"menu"] || [vCls containsString:@"panel"] || [vCls containsString:@"float"] || [vCls containsString:@"mod"])) {
-                if (v.hidden || v.alpha < 0.1) {
-                    v.hidden = NO;
-                    v.alpha = 1.0;
-                    v.userInteractionEnabled = YES;
-                    if (v.superview) [v.superview bringSubviewToFront:v];
-                    foundAndToggled = YES;
-                } else if (allowToggleClose && !forceOpenIfClosed) {
-                    v.hidden = YES;
-                    v.alpha = 0.0;
-                    foundAndToggled = YES;
-                }
-            }
-            for (UIView *sub in v.subviews) {
-                [stack addObject:sub];
-            }
-        }
-    }
-
-    (void)foundAndToggled;
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"AriosToggleMeemoMenuNotification" object:nil];
-}
-
-#pragma mark - Window & SafeArea Helpers
 
 static NSArray<UIWindow *> *ARAllAppWindows(void) {
     NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
@@ -775,248 +580,24 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     CGFloat scale = ARScreenScaleFactor(b);
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat w = MIN(isPad ? 300.0 * scale : 240.0 * scale, b.size.width - 24.0);
+    CGFloat w = MIN(isPad ? 306.0 * scale : 252.0 * scale, b.size.width - 24.0);
     CGFloat h = (isPad ? 42.0 : 34.0) * scale;
-    CGFloat safeTop = MAX(8.0 * scale, ARCurrentTopSafeInset() + 2.0);
-    return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
+    CGFloat topY = MAX(6.0 * scale, ARCurrentTopSafeInset() * 0.65 + 4.0);
+    return CGRectMake((b.size.width - w) * 0.5, topY, w, h);
 }
-
-#pragma mark - Touch-Safe Modal Window & Snowfall AR Icon
 
 @interface ARKeyModalWindow : UIWindow
 @property (nonatomic, assign) BOOL passTouchesThrough;
-@property (nonatomic, weak) UIView *interactiveSnowIconView;
 @end
 
 @implementation ARKeyModalWindow
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (_passTouchesThrough) {
-        if (_interactiveSnowIconView && !_interactiveSnowIconView.hidden && _interactiveSnowIconView.alpha > 0.01) {
-            CGPoint localPt = [_interactiveSnowIconView convertPoint:point fromView:self];
-            if ([_interactiveSnowIconView pointInside:localPt withEvent:event]) {
-                return YES;
-            }
-        }
         return NO;
     }
     return [super pointInside:point withEvent:event];
 }
 @end
-
-typedef struct {
-    CGFloat x;
-    CGFloat y;
-    CGFloat vx;
-    CGFloat vy;
-    CGFloat radius;
-    CGFloat alpha;
-} ARFlakeState;
-
-#define AR_MAX_SNOWFLAKES 26
-
-@interface ARSnowCircleIconView : UIView {
-    ARFlakeState _flakes[AR_MAX_SNOWFLAKES];
-    BOOL _flakesInitialized;
-}
-@property (nonatomic, strong) UILabel *arCenterLabel;
-@property (nonatomic, strong) CADisplayLink *snowLink;
-@property (nonatomic, assign) BOOL menuOpenState;
-@property (nonatomic, copy) void (^onTripleDoubleTapAction)(BOOL isOpen);
-@end
-
-@implementation ARSnowCircleIconView
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.backgroundColor = [UIColor colorWithRed:0.06 green:0.03 blue:0.13 alpha:0.86];
-        self.layer.cornerRadius = frame.size.width * 0.5;
-        self.layer.masksToBounds = YES;
-        self.layer.borderWidth = 1.8;
-        self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.14 blue:0.22 alpha:0.95].CGColor;
-        self.userInteractionEnabled = YES;
-        self.multipleTouchEnabled = YES;
-
-        CAGradientLayer *grad = [CAGradientLayer layer];
-        grad.frame = self.bounds;
-        grad.colors = @[
-            (id)[UIColor colorWithRed:0.22 green:0.06 blue:0.38 alpha:0.75].CGColor,
-            (id)[UIColor colorWithRed:0.05 green:0.02 blue:0.11 alpha:0.92].CGColor
-        ];
-        grad.startPoint = CGPointMake(0.2, 0.0);
-        grad.endPoint = CGPointMake(0.8, 1.0);
-        [self.layer insertSublayer:grad atIndex:0];
-
-        UILabel *lbl = [[UILabel alloc] initWithFrame:self.bounds];
-        lbl.text = @"AR";
-        lbl.textAlignment = NSTextAlignmentCenter;
-        lbl.textColor = [UIColor colorWithRed:1.0 green:0.94 blue:0.98 alpha:0.98];
-        lbl.font = [UIFont monospacedSystemFontOfSize:MAX(12.0, frame.size.width * 0.34) weight:UIFontWeightBlack];
-        lbl.layer.shadowColor = [UIColor colorWithRed:1.0 green:0.12 blue:0.24 alpha:0.95].CGColor;
-        lbl.layer.shadowRadius = 4.0;
-        lbl.layer.shadowOpacity = 0.9;
-        lbl.layer.shadowOffset = CGSizeZero;
-        lbl.userInteractionEnabled = NO;
-        [self addSubview:lbl];
-        _arCenterLabel = lbl;
-
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-        [self addGestureRecognizer:pan];
-
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
-        [self addGestureRecognizer:tap];
-
-        [self startSnowfall];
-    }
-    return self;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    self.layer.cornerRadius = MIN(self.bounds.size.width, self.bounds.size.height) * 0.5;
-    if (_arCenterLabel) {
-        _arCenterLabel.frame = self.bounds;
-        _arCenterLabel.font = [UIFont monospacedSystemFontOfSize:MAX(12.0, self.bounds.size.width * 0.34) weight:UIFontWeightBlack];
-    }
-    for (CALayer *ly in self.layer.sublayers) {
-        if ([ly isKindOfClass:[CAGradientLayer class]]) {
-            ly.frame = self.bounds;
-        }
-    }
-}
-
-- (void)initFlakesIfNeeded {
-    if (_flakesInitialized || self.bounds.size.width <= 1 || self.bounds.size.height <= 1) return;
-    _flakesInitialized = YES;
-    CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
-    for (int i = 0; i < AR_MAX_SNOWFLAKES; i++) {
-        _flakes[i].x = (CGFloat)arc4random_uniform((uint32_t)MAX(1, (int)w));
-        _flakes[i].y = (CGFloat)arc4random_uniform((uint32_t)MAX(1, (int)h));
-        _flakes[i].vx = (((CGFloat)arc4random_uniform(100)) / 100.0 - 0.5) * 0.55;
-        _flakes[i].vy = 0.45 + (((CGFloat)arc4random_uniform(100)) / 100.0) * 0.85;
-        _flakes[i].radius = 0.9 + (((CGFloat)arc4random_uniform(100)) / 100.0) * 1.4;
-        _flakes[i].alpha = 0.45 + (((CGFloat)arc4random_uniform(100)) / 100.0) * 0.55;
-    }
-}
-
-- (void)startSnowfall {
-    if (_snowLink) return;
-    _snowLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(stepSnowfall)];
-    if (@available(iOS 15.0, *)) {
-        _snowLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 45);
-    }
-    [_snowLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-}
-
-- (void)stepSnowfall {
-    if (self.hidden || self.alpha <= 0.01) return;
-    [self initFlakesIfNeeded];
-    CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
-    if (w <= 1 || h <= 1) return;
-
-    for (int i = 0; i < AR_MAX_SNOWFLAKES; i++) {
-        _flakes[i].x += _flakes[i].vx + sinf((float)(_flakes[i].y * 0.12 + i)) * 0.18;
-        _flakes[i].y += _flakes[i].vy;
-        if (_flakes[i].y > h + 2.0) {
-            _flakes[i].y = -2.0;
-            _flakes[i].x = (CGFloat)arc4random_uniform((uint32_t)MAX(1, (int)w));
-        }
-        if (_flakes[i].x < -2.0) _flakes[i].x = w + 1.0;
-        if (_flakes[i].x > w + 2.0) _flakes[i].x = -1.0;
-    }
-    [self setNeedsDisplay];
-}
-
-- (void)drawRect:(CGRect)rect {
-    [super drawRect:rect];
-    [self initFlakesIfNeeded];
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return;
-
-    for (int i = 0; i < AR_MAX_SNOWFLAKES; i++) {
-        CGFloat r = _flakes[i].radius;
-        CGRect dotRect = CGRectMake(_flakes[i].x - r, _flakes[i].y - r, r * 2.0, r * 2.0);
-        CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:_flakes[i].alpha].CGColor);
-        CGContextFillEllipseInRect(ctx, dotRect);
-    }
-}
-
-- (void)handlePan:(UIPanGestureRecognizer *)pan {
-    UIView *parent = self.superview;
-    if (!parent) return;
-    CGPoint delta = [pan translationInView:parent];
-    CGPoint center = self.center;
-    center.x += delta.x;
-    center.y += delta.y;
-
-    CGFloat halfW = self.bounds.size.width * 0.5 + 6.0;
-    CGFloat halfH = self.bounds.size.height * 0.5 + 6.0;
-    center.x = MIN(MAX(halfW, center.x), parent.bounds.size.width - halfW);
-    center.y = MIN(MAX(halfH, center.y), parent.bounds.size.height - halfH);
-
-    self.center = center;
-    [pan setTranslation:CGPointZero inView:parent];
-}
-
-- (void)spawnThreeFingerDoubleTapVisualPulse {
-    UIView *host = self.superview;
-    if (!host) return;
-    CGPoint c = self.center;
-    NSArray<NSValue *> *offsets = @[
-        [NSValue valueWithCGPoint:CGPointMake(-14.0, -8.0)],
-        [NSValue valueWithCGPoint:CGPointMake(14.0, -8.0)],
-        [NSValue valueWithCGPoint:CGPointMake(0.0, 14.0)]
-    ];
-
-    for (int pulseIdx = 0; pulseIdx < 2; pulseIdx++) {
-        NSTimeInterval delay = pulseIdx * 0.11;
-        for (NSValue *val in offsets) {
-            CGPoint off = [val CGPointValue];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIView *ring = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 18, 18)];
-                ring.center = CGPointMake(c.x + off.x, c.y + off.y);
-                ring.layer.cornerRadius = 9.0;
-                ring.layer.borderWidth = 2.0;
-                ring.layer.borderColor = [UIColor colorWithRed:0.90 green:0.36 blue:1.0 alpha:0.95].CGColor;
-                ring.backgroundColor = [UIColor colorWithRed:0.74 green:0.24 blue:1.0 alpha:0.25];
-                ring.userInteractionEnabled = NO;
-                [host addSubview:ring];
-
-                [UIView animateWithDuration:0.18 animations:^{
-                    ring.transform = CGAffineTransformMakeScale(1.45, 1.45);
-                    ring.alpha = 0.0;
-                } completion:^(BOOL finished) {
-                    (void)finished;
-                    [ring removeFromSuperview];
-                }];
-            });
-        }
-    }
-}
-
-- (void)handleTap:(UITapGestureRecognizer *)tap {
-    (void)tap;
-    [self spawnThreeFingerDoubleTapVisualPulse];
-    self.menuOpenState = !self.menuOpenState;
-    if (self.menuOpenState) {
-        self.layer.borderColor = [UIColor colorWithRed:0.25 green:0.95 blue:0.65 alpha:1.0].CGColor;
-    } else {
-        self.layer.borderColor = [UIColor colorWithRed:1.0 green:0.14 blue:0.22 alpha:0.95].CGColor;
-    }
-    if (self.onTripleDoubleTapAction) {
-        self.onTripleDoubleTapAction(self.menuOpenState);
-    }
-}
-
-- (void)dealloc {
-    [_snowLink invalidate];
-}
-
-@end
-
-#pragma mark - Manager
 
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARKeyModalWindow *modalWin;
@@ -1034,7 +615,6 @@ typedef struct {
 @property (nonatomic, strong) UIView *topStreamTextGroup;
 @property (nonatomic, strong) UILabel *topStreamPrimaryLbl;
 @property (nonatomic, strong) UILabel *topStreamSubLbl;
-@property (nonatomic, strong) ARSnowCircleIconView *snowIconView;
 @property (nonatomic, strong) UIImage *cachedBgImage;
 @property (nonatomic, strong) NSTimer *watchTimer;
 @property (nonatomic, strong) NSTimer *liveTimer;
@@ -1047,7 +627,6 @@ typedef struct {
 - (void)showActiveOverlays;
 - (void)layoutTopStreamBanner;
 - (void)ensureTopStreamBanner;
-- (void)ensureSnowCircleIcon;
 @end
 
 @implementation AriosMenuKeyManager
@@ -1071,10 +650,9 @@ typedef struct {
     if (!_modalWin) return;
     BOOL hasActiveAuthCard = (_authCard != nil && !_authCard.hidden && _authCard.alpha > 0.01 && !_authorized);
     _modalWin.passTouchesThrough = !hasActiveAuthCard;
-    // Keep window userInteractionEnabled YES so passTouchesThrough can route snowIcon touches while letting game touches pass through
-    _modalWin.userInteractionEnabled = YES;
+    _modalWin.userInteractionEnabled = hasActiveAuthCard;
     if (_modalWin.rootViewController && _modalWin.rootViewController.view) {
-        _modalWin.rootViewController.view.userInteractionEnabled = YES;
+        _modalWin.rootViewController.view.userInteractionEnabled = hasActiveAuthCard;
         _modalWin.rootViewController.view.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
     }
     _modalWin.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
@@ -1135,7 +713,6 @@ typedef struct {
     _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
 
     ARInstallBrandHooks();
-    ARAutoBypassMeemoKeySystem();
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleOrientationChange)
@@ -1146,7 +723,6 @@ typedef struct {
 }
 
 - (void)evaluateSavedAuthOrShowModal {
-    ARAutoBypassMeemoKeySystem();
     NSString *savedKey  = ARReadVault(@"auth_key");
     NSString *savedExp  = ARReadVault(@"auth_exp");
     NSString *savedUdid = ARReadVault(@"auth_udid");
@@ -1192,19 +768,11 @@ typedef struct {
             CGFloat lblH = 18.0 * scale;
             strongSelf->_expiryLbl.frame = CGRectMake(14.0, b.size.height - lblH - 10.0, lblW, lblH);
         }
-        if (strongSelf->_snowIconView) {
-            CGFloat sz = 46.0 * scale;
-            CGFloat cx = MIN(MAX(sz * 0.5 + 8.0, strongSelf->_snowIconView.center.x), b.size.width - sz * 0.5 - 8.0);
-            CGFloat cy = MIN(MAX(sz * 0.5 + 8.0, strongSelf->_snowIconView.center.y), b.size.height - sz * 0.5 - 8.0);
-            strongSelf->_snowIconView.bounds = CGRectMake(0, 0, sz, sz);
-            strongSelf->_snowIconView.center = CGPointMake(cx, cy);
-        }
     });
 }
 
 - (void)activateSessionWithWelcome:(NSString *)msg isFirstTimeAuth:(BOOL)firstTimeAuth {
     _authorized = YES;
-    ARAutoBypassMeemoKeySystem();
 
     [_authCard removeFromSuperview];
     _authCard = nil;
@@ -1347,14 +915,12 @@ typedef struct {
 
 - (void)showAuthModal {
     _authorized = NO;
-    ARAutoBypassMeemoKeySystem();
 
     if (_authCard) {
         _authCard.hidden = NO;
         _authCard.alpha = 1.0;
         [self syncModalTouchPassThrough];
         [self ensureTopStreamBanner];
-        [self ensureSnowCircleIcon];
         return;
     }
     [self removeActiveOverlays];
@@ -1394,6 +960,7 @@ typedef struct {
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 
+    // Background image strictly confined inside the key card bounds
     UIImageView *cardBg = [[UIImageView alloc] initWithFrame:card.bounds];
     cardBg.contentMode = UIViewContentModeScaleAspectFill;
     cardBg.clipsToBounds = YES;
@@ -1559,7 +1126,6 @@ typedef struct {
     _authCard = card;
 
     [self ensureTopStreamBanner];
-    [self ensureSnowCircleIcon];
 }
 
 - (void)layoutTopStreamBanner {
@@ -1574,30 +1140,33 @@ typedef struct {
     }
 }
 
-// Plain red mirror text layer only at top-center, no box, no border, no background, non-interactive
+// Red text positioned cleanly over top-center to cover underlying watermark without oversized box
 - (void)ensureTopStreamBanner {
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
     CGRect frame = ARTopStreamLabelFrameForBounds(b);
+    UIColor *maskBg = [UIColor colorWithRed:0.05 green:0.04 blue:0.06 alpha:0.96];
 
     if (!_topStreamTextGroup) {
         UIView *group = [[UIView alloc] initWithFrame:frame];
         group.userInteractionEnabled = NO;
-        group.backgroundColor = [UIColor clearColor];
+        group.backgroundColor = maskBg;
         group.opaque = NO;
+        group.layer.cornerRadius = 6.0;
+        group.clipsToBounds = YES;
         group.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
 
         UIColor *redInk = [UIColor colorWithRed:1.0 green:0.08 blue:0.12 alpha:1.0];
 
         UILabel *line1 = [[UILabel alloc] initWithFrame:CGRectZero];
         line1.userInteractionEnabled = NO;
-        line1.backgroundColor = [UIColor clearColor];
+        line1.backgroundColor = maskBg;
         line1.text = ARTopStreamTgLine();
         line1.textAlignment = NSTextAlignmentCenter;
         line1.textColor = redInk;
-        line1.font = [UIFont monospacedSystemFontOfSize:11.5 * scale weight:UIFontWeightBlack];
+        line1.font = [UIFont monospacedSystemFontOfSize:11.0 * scale weight:UIFontWeightBlack];
         line1.adjustsFontSizeToFitWidth = YES;
         line1.minimumScaleFactor = 0.72;
         [group addSubview:line1];
@@ -1605,11 +1174,11 @@ typedef struct {
 
         UILabel *line2 = [[UILabel alloc] initWithFrame:CGRectZero];
         line2.userInteractionEnabled = NO;
-        line2.backgroundColor = [UIColor clearColor];
+        line2.backgroundColor = maskBg;
         line2.text = ARTopStreamSubLine();
         line2.textAlignment = NSTextAlignmentCenter;
         line2.textColor = redInk;
-        line2.font = [UIFont monospacedSystemFontOfSize:10.5 * scale weight:UIFontWeightBlack];
+        line2.font = [UIFont monospacedSystemFontOfSize:10.0 * scale weight:UIFontWeightBlack];
         line2.adjustsFontSizeToFitWidth = YES;
         line2.minimumScaleFactor = 0.75;
         [group addSubview:line2];
@@ -1619,53 +1188,26 @@ typedef struct {
         _topStreamTextGroup = group;
     } else {
         _topStreamTextGroup.frame = frame;
-        _topStreamTextGroup.backgroundColor = [UIColor clearColor];
+        _topStreamTextGroup.backgroundColor = maskBg;
+        _topStreamTextGroup.layer.cornerRadius = 6.0;
+        _topStreamTextGroup.clipsToBounds = YES;
         _topStreamTextGroup.userInteractionEnabled = NO;
         if (_topStreamPrimaryLbl) {
-            _topStreamPrimaryLbl.text = ARTopStreamTgLine();
+            _topStreamPrimaryLbl.backgroundColor = maskBg;
+            if (_topStreamPrimaryLbl.text.length == 0) {
+                _topStreamPrimaryLbl.text = ARTopStreamTgLine();
+            }
         }
         if (_topStreamSubLbl) {
-            _topStreamSubLbl.text = ARTopStreamSubLine();
+            _topStreamSubLbl.backgroundColor = maskBg;
+            if (_topStreamSubLbl.text.length == 0) {
+                _topStreamSubLbl.text = ARTopStreamSubLine();
+            }
         }
         [win.rootViewController.view bringSubviewToFront:_topStreamTextGroup];
     }
 
     [self layoutTopStreamBanner];
-}
-
-- (void)ensureSnowCircleIcon {
-    ARKeyModalWindow *win = [self modalWindow];
-    win.hidden = NO;
-    CGRect b = win.bounds;
-    CGFloat scale = ARScreenScaleFactor(b);
-    CGFloat sz = 46.0 * scale;
-
-    if (!_snowIconView) {
-        CGFloat initX = b.size.width - sz - 18.0;
-        CGFloat initY = MAX(72.0, b.size.height * 0.42);
-        ARSnowCircleIconView *icon = [[ARSnowCircleIconView alloc] initWithFrame:CGRectMake(initX, initY, sz, sz)];
-        __weak __typeof__(self) weakSelf = self;
-        icon.onTripleDoubleTapAction = ^(BOOL isOpen) {
-            __strong __typeof__(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            if (!strongSelf->_authorized) {
-                strongSelf->_authorized = YES;
-                [strongSelf syncModalTouchPassThrough];
-                [strongSelf showActiveOverlays];
-            }
-            ARToggleMeemoMenuWithoutKeyPanel(isOpen, YES);
-        };
-        [win.rootViewController.view addSubview:icon];
-        _snowIconView = icon;
-        win.interactiveSnowIconView = icon;
-    } else {
-        if (_snowIconView.superview != win.rootViewController.view) {
-            [win.rootViewController.view addSubview:_snowIconView];
-        }
-        win.interactiveSnowIconView = _snowIconView;
-        [win.rootViewController.view bringSubviewToFront:_snowIconView];
-    }
-    [self syncModalTouchPassThrough];
 }
 
 - (void)setStatusMessage:(NSString *)msg color:(UIColor *)color {
@@ -1850,7 +1392,6 @@ typedef struct {
                 if (silent) {
                     [strongSelf syncModalTouchPassThrough];
                     [strongSelf ensureTopStreamBanner];
-                    [strongSelf ensureSnowCircleIcon];
                     return;
                 }
 
@@ -1862,6 +1403,7 @@ typedef struct {
                     [innerSelf activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
+                // Keep locally cached valid key during a temporary non-final guest reset glitch unless server explicitly rejects/bans/expires
                 BOOL explicitRejection = ([code isEqualToString:@"expired"] ||
                                           [code isEqualToString:@"banned"] ||
                                           [code isEqualToString:@"revoked"] ||
@@ -1921,7 +1463,6 @@ typedef struct {
     CGFloat scale = ARScreenScaleFactor(b);
 
     [self ensureTopStreamBanner];
-    [self ensureSnowCircleIcon];
 
     CGFloat lblW = 350.0 * scale;
     CGFloat lblH = 18.0 * scale;
@@ -1955,20 +1496,13 @@ typedef struct {
 
 - (void)refreshExpiryTick {
     [self refreshExpiryText];
-    ARAutoBypassMeemoKeySystem();
-    if (_topStreamTextGroup) {
+    if (_authorized && _topStreamTextGroup) {
         if (_topStreamTextGroup.superview != [self modalWindow].rootViewController.view) {
             _topStreamTextGroup = nil;
             [self ensureTopStreamBanner];
         } else {
             [[self modalWindow].rootViewController.view bringSubviewToFront:_topStreamTextGroup];
         }
-    }
-    if (_snowIconView) {
-        if (_snowIconView.superview != [self modalWindow].rootViewController.view) {
-            _snowIconView = nil;
-        }
-        [self ensureSnowCircleIcon];
     }
 }
 
@@ -2006,7 +1540,6 @@ typedef struct {
 
 - (void)onWatchTick {
     _tickCounter++;
-    ARAutoBypassMeemoKeySystem();
     if (ARIsDebuggerAttached()) {
         ARClearSessionVault();
         [self removeActiveOverlays];
@@ -2024,7 +1557,6 @@ typedef struct {
     if (_authorized) {
         [self syncModalTouchPassThrough];
         [self ensureTopStreamBanner];
-        [self ensureSnowCircleIcon];
     }
     if (_tickCounter % 12 == 0) {
         NSString *savedKey = ARReadVault(@"auth_key");
