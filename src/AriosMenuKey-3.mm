@@ -1926,7 +1926,7 @@ static void hooked_MM_UIButton_sendAction(UIButton *self, SEL _cmd, SEL action, 
     NSString *selStr = action ? NSStringFromSelector(action) : @"";
     if ([title rangeOfString:@"Reset Guest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
         [selStr rangeOfString:@"resetGuest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [selStr rangeOfString:@"ResetGuest" options:NSNoneLiteralSearch].location != NSNotFound) {
+        [selStr rangeOfString:@"ResetGuest" options:NSLiteralSearch].location != NSNotFound) {
         ARRotateGuestSessionState();
     }
     if (orig_MM_UIButton_sendAction) {
