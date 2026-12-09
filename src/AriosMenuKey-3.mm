@@ -1,4 +1,4 @@
-// src/AriosMenuKey-3.mm
+// src/AriosMenuKey-4.mm
 
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
@@ -71,7 +71,7 @@ static NSString *ARUnmaskData(NSData *masked, NSString *expectedHash5) {
     return ARUnmaskStream(buf, masked.length, expectedHash5);
 }
 
-// hash5: 61f4cd5f0e47b8835420d6bf1755dd0a
+// hash5: 61f4cd5f0e47b8835420d6bf1755dd0a -> https://arios-vip.com/api/check_key.php?key=
 static NSString *AREndpointBaseURL(void) {
     static const uint8_t d[] = {
         0x97, 0xba, 0xad, 0x58, 0x48, 0x30, 0x4a, 0x5b, 0x26, 0x24, 0xc8, 0xdf, 0xf0, 0xbf, 0x9b, 0x95,
@@ -92,7 +92,7 @@ static NSString *ARPanelLogoURL(void) {
     return ARUnmaskStream(d, sizeof(d), @"01dafef67c3c5c4db5fb2dae2dd49f9f");
 }
 
-// Key panel background image: https://arios-vip.com/images/ar.png (stored XOR-masked so plain URL does not appear in hex)
+// Key panel background image: https://arios-vip.com/images/ar.png (XOR-masked)
 static NSString *ARPanelBgImageURL(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -149,7 +149,7 @@ static NSString *ARBaseBrandText(void) {
     return ARUnmaskStream(d, sizeof(d), @"72ff31eb39c0b82c2455284f85464c12");
 }
 
-// Top-center plain red label line 1: "TELEGRAM | aremreee" (masked so plain string is absent from hex)
+// Top-center plain red label line 1: "TELEGRAM | aremreee" (XOR-masked)
 static NSString *ARTopStreamTgLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -162,7 +162,7 @@ static NSString *ARTopStreamTgLine(void) {
     return ARUnmaskData(cached, expectedHash);
 }
 
-// Top-center plain red label line 2: "AR IOS VIP" (masked so plain string is absent from hex)
+// Top-center plain red label line 2: "AR IOS VIP" (XOR-masked)
 static NSString *ARTopStreamSubLine(void) {
     static NSData *cached = nil;
     static NSString *expectedHash = nil;
@@ -173,6 +173,26 @@ static NSString *ARTopStreamSubLine(void) {
         cached = ARMaskPlainString(s);
     });
     return ARUnmaskData(cached, expectedHash);
+}
+
+// Masked patterns to suppress SHAHIN IOS | @shahinios without black boxes
+static BOOL ARIsHiddenLegacyWatermark(NSString *str) {
+    if (![str isKindOfClass:[NSString class]] || str.length == 0) return NO;
+    NSString *up = [str uppercaseString];
+    static NSArray<NSString *> *targets = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *t1 = [@[@"SHA", @"HIN"] componentsJoinedByString:@""];
+        NSString *t2 = [@[@"@SHA", @"HIN", @"IOS"] componentsJoinedByString:@""];
+        NSString *t3 = [@[@"SHA", @"HIN", @" IOS"] componentsJoinedByString:@""];
+        targets = @[t1, t2, t3];
+    });
+    for (NSString *t in targets) {
+        if ([up containsString:t]) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static UIColor *ARNeonPurple(CGFloat alpha) {
@@ -221,7 +241,7 @@ static BOOL ARHasProxyEnabled(void) {
 
 static NSString *ARIsolatedServiceName(void) {
     NSString *base = ARVaultService();
-    NSString *salt = ARHash5(@"ar_iso_guard_v3");
+    NSString *salt = ARHash5(@"ar_iso_guard_v4");
     return [NSString stringWithFormat:@"%@.%@", base.length > 0 ? base : @"arios", [salt substringToIndex:12]];
 }
 
@@ -325,7 +345,7 @@ static void ARDeleteVaultKey(NSString *key) {
     ARSaveMirrorValue(acc, nil);
 }
 
-// Only called on genuine expiration, explicit server rejection/ban, or debugger detection; never by MeemoApp guest reset.
+// Called on deletion/ban/expiry/rejection or debugger detection; never by MeemoApp guest reset.
 static void ARClearSessionVault(void) {
     for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
         ARDeleteVaultKey(k);
@@ -342,7 +362,7 @@ static NSString *ARDeviceUUID(void) {
     return fresh;
 }
 
-#pragma mark - Targeted RC HAX / RC HX Replacement
+#pragma mark - Mirror-Mask Watermark Suppression & Brand Replacement (Zero Black Box)
 
 static BOOL g_brandBusy = NO;
 
@@ -350,6 +370,11 @@ static NSString *ARTransformBrandString(NSString *str) {
     if (![str isKindOfClass:[NSString class]] || str.length == 0) return str;
     if (g_brandBusy) return str;
     g_brandBusy = YES;
+
+    if (ARIsHiddenLegacyWatermark(str)) {
+        g_brandBusy = NO;
+        return @"";
+    }
 
     NSString *vipOut = ARVipBrandText();
     NSString *baseOut = ARBaseBrandText();
@@ -380,6 +405,9 @@ static NSString *ARTransformBrandString(NSString *str) {
 static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) {
     if (![attr isKindOfClass:[NSAttributedString class]] || attr.length == 0) return attr;
     NSString *plain = attr.string;
+    if (ARIsHiddenLegacyWatermark(plain)) {
+        return [[NSAttributedString alloc] initWithString:@""];
+    }
     NSString *fixed = ARTransformBrandString(plain);
     if (!fixed || [fixed isEqualToString:plain]) return attr;
 
@@ -393,8 +421,35 @@ static NSAttributedString *ARTransformAttributedBrand(NSAttributedString *attr) 
     return mut;
 }
 
+static void ARApplyMirrorMaskToLegacyView(UIView *view) {
+    if (!view) return;
+    view.hidden = YES;
+    view.alpha = 0.0;
+    view.backgroundColor = [UIColor clearColor];
+    view.layer.backgroundColor = [UIColor clearColor].CGColor;
+    view.layer.borderWidth = 0.0;
+    view.layer.shadowOpacity = 0.0;
+
+    UIView *parent = view.superview;
+    if (parent && parent.subviews.count <= 3 && parent.frame.size.height <= 90.0) {
+        parent.backgroundColor = [UIColor clearColor];
+        parent.layer.backgroundColor = [UIColor clearColor].CGColor;
+        parent.layer.borderWidth = 0.0;
+        parent.layer.shadowOpacity = 0.0;
+        parent.hidden = YES;
+        parent.alpha = 0.0;
+    }
+}
+
 static IMP orig_UILabel_setText = NULL;
 static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
+    if (ARIsHiddenLegacyWatermark(text)) {
+        ARApplyMirrorMaskToLegacyView(self);
+        if (orig_UILabel_setText) {
+            ((void (*)(id, SEL, NSString *))orig_UILabel_setText)(self, _cmd, @"");
+        }
+        return;
+    }
     NSString *updated = ARTransformBrandString(text);
     if (text && updated && ![updated isEqualToString:text]) {
         if ([updated containsString:ARVipBrandText()] || [updated isEqualToString:ARBaseBrandText()]) {
@@ -408,6 +463,13 @@ static void hooked_UILabel_setText(UILabel *self, SEL _cmd, NSString *text) {
 
 static IMP orig_UILabel_setAttributedText = NULL;
 static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttributedString *attrText) {
+    if (attrText && ARIsHiddenLegacyWatermark(attrText.string)) {
+        ARApplyMirrorMaskToLegacyView(self);
+        if (orig_UILabel_setAttributedText) {
+            ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, [[NSAttributedString alloc] initWithString:@""]);
+        }
+        return;
+    }
     NSAttributedString *updated = ARTransformAttributedBrand(attrText);
     if (orig_UILabel_setAttributedText) {
         ((void (*)(id, SEL, NSAttributedString *))orig_UILabel_setAttributedText)(self, _cmd, updated);
@@ -416,6 +478,13 @@ static void hooked_UILabel_setAttributedText(UILabel *self, SEL _cmd, NSAttribut
 
 static IMP orig_UIButton_setTitle = NULL;
 static void hooked_UIButton_setTitle(UIButton *self, SEL _cmd, NSString *title, UIControlState state) {
+    if (ARIsHiddenLegacyWatermark(title)) {
+        ARApplyMirrorMaskToLegacyView(self);
+        if (orig_UIButton_setTitle) {
+            ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, @"", state);
+        }
+        return;
+    }
     NSString *updated = ARTransformBrandString(title);
     if (orig_UIButton_setTitle) {
         ((void (*)(id, SEL, NSString *, UIControlState))orig_UIButton_setTitle)(self, _cmd, updated, state);
@@ -438,6 +507,85 @@ static void hooked_UITextField_setPlaceholder(UITextField *self, SEL _cmd, NSStr
     }
 }
 
+static IMP orig_CATextLayer_setString = NULL;
+static void hooked_CATextLayer_setString(CATextLayer *self, SEL _cmd, id stringVal) {
+    NSString *plain = nil;
+    if ([stringVal isKindOfClass:[NSString class]]) {
+        plain = (NSString *)stringVal;
+    } else if ([stringVal isKindOfClass:[NSAttributedString class]]) {
+        plain = [(NSAttributedString *)stringVal string];
+    }
+    if (plain && ARIsHiddenLegacyWatermark(plain)) {
+        self.hidden = YES;
+        self.opacity = 0.0f;
+        self.backgroundColor = [UIColor clearColor].CGColor;
+        if (self.superlayer && self.superlayer.sublayers.count <= 3 && self.superlayer.bounds.size.height <= 90.0) {
+            self.superlayer.hidden = YES;
+            self.superlayer.opacity = 0.0f;
+            self.superlayer.backgroundColor = [UIColor clearColor].CGColor;
+        }
+        if (orig_CATextLayer_setString) {
+            ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, @"");
+        }
+        return;
+    }
+    if (orig_CATextLayer_setString) {
+        ((void (*)(id, SEL, id))orig_CATextLayer_setString)(self, _cmd, stringVal);
+    }
+}
+
+static void ARSweepLayerHierarchyForLegacyWatermark(CALayer *layer, int depth) {
+    if (!layer || depth > 10) return;
+    if ([layer isKindOfClass:[CATextLayer class]]) {
+        CATextLayer *tl = (CATextLayer *)layer;
+        NSString *txt = [tl.string isKindOfClass:[NSString class]] ? (NSString *)tl.string :
+                        ([tl.string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)tl.string string] : nil);
+        if (txt && ARIsHiddenLegacyWatermark(txt)) {
+            tl.hidden = YES;
+            tl.opacity = 0.0f;
+            tl.backgroundColor = [UIColor clearColor].CGColor;
+            if (tl.superlayer && tl.superlayer.sublayers.count <= 3 && tl.superlayer.bounds.size.height <= 90.0) {
+                tl.superlayer.hidden = YES;
+                tl.superlayer.opacity = 0.0f;
+                tl.superlayer.backgroundColor = [UIColor clearColor].CGColor;
+            }
+        }
+    }
+    NSArray<CALayer *> *subs = [layer.sublayers copy];
+    for (CALayer *sub in subs) {
+        ARSweepLayerHierarchyForLegacyWatermark(sub, depth + 1);
+    }
+}
+
+static void ARSweepViewHierarchyForLegacyWatermark(UIView *view, int depth) {
+    if (!view || depth > 12) return;
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *lbl = (UILabel *)view;
+        NSString *t = lbl.text ?: lbl.attributedText.string;
+        if (t && ARIsHiddenLegacyWatermark(t)) {
+            ARApplyMirrorMaskToLegacyView(lbl);
+        }
+    } else if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)view;
+        NSString *t = [btn titleForState:UIControlStateNormal] ?: btn.titleLabel.text;
+        if (t && ARIsHiddenLegacyWatermark(t)) {
+            ARApplyMirrorMaskToLegacyView(btn);
+        }
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *tv = (UITextView *)view;
+        if (tv.text && ARIsHiddenLegacyWatermark(tv.text)) {
+            ARApplyMirrorMaskToLegacyView(tv);
+        }
+    }
+    if (view.layer) {
+        ARSweepLayerHierarchyForLegacyWatermark(view.layer, 0);
+    }
+    NSArray<UIView *> *subs = [view.subviews copy];
+    for (UIView *sub in subs) {
+        ARSweepViewHierarchyForLegacyWatermark(sub, depth + 1);
+    }
+}
+
 static void ARInstallBrandHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -455,6 +603,9 @@ static void ARInstallBrandHooks(void) {
 
         Method mTf2 = class_getInstanceMethod([UITextField class], @selector(setPlaceholder:));
         if (mTf2) orig_UITextField_setPlaceholder = method_setImplementation(mTf2, (IMP)hooked_UITextField_setPlaceholder);
+
+        Method mCa = class_getInstanceMethod([CATextLayer class], @selector(setString:));
+        if (mCa) orig_CATextLayer_setString = method_setImplementation(mCa, (IMP)hooked_CATextLayer_setString);
     });
 }
 
@@ -483,6 +634,13 @@ static NSArray<UIWindow *> *ARAllAppWindows(void) {
     }
 #pragma clang diagnostic pop
     return wins;
+}
+
+static void ARSweepAllWindowsForLegacyWatermark(UIWindow *ownModalWin) {
+    for (UIWindow *w in ARAllAppWindows()) {
+        if (w == ownModalWin) continue;
+        ARSweepViewHierarchyForLegacyWatermark(w, 0);
+    }
 }
 
 static void ARSetBackgroundWindowsHiddenForModal(BOOL hideBg, NSArray<UIWindow *> *protectedWindows) {
@@ -566,10 +724,10 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
     CGFloat baseH;
     if (isPad) {
         baseW = isLandscape ? 460.0 : 410.0;
-        baseH = 365.0;
+        baseH = 382.0;
     } else {
         baseW = isLandscape ? 404.0 : 362.0;
-        baseH = 336.0;
+        baseH = 352.0;
     }
 
     CGFloat w = MIN(baseW * scale, MAX(240.0, b.size.width - 24.0));
@@ -580,10 +738,10 @@ static CGRect ARAuthCardFrameForBounds(CGRect b) {
 static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     CGFloat scale = ARScreenScaleFactor(b);
     BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat w = MIN(isPad ? 306.0 * scale : 252.0 * scale, b.size.width - 24.0);
+    CGFloat w = MIN(isPad ? 300.0 * scale : 240.0 * scale, b.size.width - 24.0);
     CGFloat h = (isPad ? 42.0 : 34.0) * scale;
-    CGFloat topY = MAX(6.0 * scale, ARCurrentTopSafeInset() * 0.65 + 4.0);
-    return CGRectMake((b.size.width - w) * 0.5, topY, w, h);
+    CGFloat safeTop = MAX(8.0 * scale, ARCurrentTopSafeInset() + 2.0);
+    return CGRectMake((b.size.width - w) * 0.5, safeTop, w, h);
 }
 
 @interface ARKeyModalWindow : UIWindow
@@ -611,6 +769,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 @property (nonatomic, strong) UIButton *eyeBtn;
 @property (nonatomic, strong) UIButton *rememberBtn;
 @property (nonatomic, strong) UILabel *statusLbl;
+@property (nonatomic, strong) UILabel *metaInfoLbl;
 @property (nonatomic, strong) UILabel *expiryLbl;
 @property (nonatomic, strong) UIView *topStreamTextGroup;
 @property (nonatomic, strong) UILabel *topStreamPrimaryLbl;
@@ -622,6 +781,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 @property (nonatomic, copy) NSString *welcomeText;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) BOOL authorized;
+@property (nonatomic, assign) BOOL isUnlimitedExpiry;
 @property (nonatomic, assign) NSInteger tickCounter;
 - (void)showAuthModal;
 - (void)showActiveOverlays;
@@ -654,8 +814,10 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     if (_modalWin.rootViewController && _modalWin.rootViewController.view) {
         _modalWin.rootViewController.view.userInteractionEnabled = hasActiveAuthCard;
         _modalWin.rootViewController.view.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
+        _modalWin.rootViewController.view.opaque = hasActiveAuthCard;
     }
     _modalWin.backgroundColor = hasActiveAuthCard ? [UIColor blackColor] : [UIColor clearColor];
+    _modalWin.opaque = hasActiveAuthCard;
 }
 
 - (ARKeyModalWindow *)modalWindow {
@@ -728,9 +890,11 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     NSString *savedUdid = ARReadVault(@"auth_udid");
     NSString *curUdid   = ARDeviceUUID();
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
+    BOOL unlimited = [[ARReadVault(@"auth_unlimited") ?: @""] isEqualToString:@"1"];
 
-    if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && expTs > [[NSDate date] timeIntervalSince1970]) {
-        self->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+    if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && (unlimited || expTs > [[NSDate date] timeIntervalSince1970])) {
+        self->_isUnlimitedExpiry = unlimited;
+        self->_expiresAt = unlimited ? nil : [NSDate dateWithTimeIntervalSince1970:expTs];
         [self activateSessionWithWelcome:self->_welcomeText isFirstTimeAuth:NO];
         [self verifyKey:savedKey silent:YES];
     } else {
@@ -783,6 +947,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 
     ARSetBackgroundWindowsHiddenForModal(NO, [self protectedWindows]);
     [self syncModalTouchPassThrough];
+    ARSweepAllWindowsForLegacyWatermark(_modalWin);
 
     [self showActiveOverlays];
 
@@ -804,6 +969,19 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     _expiryLbl = nil;
 }
 
+- (void)forceKickToKeyModalWithReason:(NSString *)reason color:(UIColor *)color {
+    ARClearSessionVault();
+    ARDeleteVaultKey(@"auth_unlimited");
+    [self removeActiveOverlays];
+    _authorized = NO;
+    _expiresAt = nil;
+    _isUnlimitedExpiry = NO;
+    [self showAuthModal];
+    if (reason.length > 0) {
+        [self setStatusMessage:reason color:color];
+    }
+}
+
 - (void)showWelcomePopup:(NSString *)msg {
     if (!_authorized) return;
     UIWindow *win = [self modalWindow];
@@ -811,7 +989,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     CGFloat scale = ARScreenScaleFactor(b);
 
     NSString *cleanMsg = (msg.length > 0) ? msg : ARText(@"Welcome", @"Hoşgeldiniz");
-    CGFloat w = MIN(250.0 * scale, b.size.width - 48.0);
+    CGFloat w = MIN(270.0 * scale, b.size.width - 48.0);
     CGFloat h = 34.0 * scale;
     CGFloat topY = CGRectGetMaxY(ARTopStreamLabelFrameForBounds(b)) + (6.0 * scale);
 
@@ -828,9 +1006,9 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     lbl.text = cleanMsg;
     lbl.textAlignment = NSTextAlignmentCenter;
     lbl.textColor = [UIColor colorWithRed:0.96 green:0.90 blue:1.0 alpha:0.98];
-    lbl.font = [UIFont systemFontOfSize:12.5 * scale weight:UIFontWeightSemibold];
+    lbl.font = [UIFont systemFontOfSize:12.0 * scale weight:UIFontWeightSemibold];
     lbl.adjustsFontSizeToFitWidth = YES;
-    lbl.minimumScaleFactor = 0.8;
+    lbl.minimumScaleFactor = 0.78;
     [popup addSubview:lbl];
 
     [win.rootViewController.view addSubview:popup];
@@ -960,7 +1138,6 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                            UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
 
-    // Background image strictly confined inside the key card bounds
     UIImageView *cardBg = [[UIImageView alloc] initWithFrame:card.bounds];
     cardBg.contentMode = UIViewContentModeScaleAspectFill;
     cardBg.clipsToBounds = YES;
@@ -1096,7 +1273,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     [loginBtn addTarget:self action:@selector(onLoginTap) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:loginBtn];
 
-    yCursor += (38 * scale) + (14.0 * scale);
+    yCursor += (38 * scale) + (12.0 * scale);
     CGFloat tgW = MIN(176.0 * scale, w - 56.0);
     UIButton *tgBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     tgBtn.frame = CGRectMake((w - tgW) * 0.5, yCursor, tgW, 30 * scale);
@@ -1112,14 +1289,26 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     [card addSubview:tgBtn];
 
     yCursor += 32 * scale;
-    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, MAX(18.0, h - yCursor - 4))];
+    UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, 18.0 * scale)];
     st.text = @"";
     st.numberOfLines = 2;
     st.textAlignment = NSTextAlignmentCenter;
-    st.font = [UIFont systemFontOfSize:11.0 * scale weight:UIFontWeightSemibold];
+    st.font = [UIFont systemFontOfSize:10.8 * scale weight:UIFontWeightSemibold];
     st.textColor = [UIColor clearColor];
     [card addSubview:st];
     _statusLbl = st;
+
+    yCursor += 18.0 * scale;
+    UILabel *meta = [[UILabel alloc] initWithFrame:CGRectMake(14, yCursor, w - 28, MAX(14.0, h - yCursor - 4))];
+    meta.text = @"";
+    meta.numberOfLines = 1;
+    meta.textAlignment = NSTextAlignmentCenter;
+    meta.font = [UIFont monospacedSystemFontOfSize:9.5 * scale weight:UIFontWeightMedium];
+    meta.textColor = [UIColor colorWithRed:0.78 green:0.70 blue:0.95 alpha:0.90];
+    meta.adjustsFontSizeToFitWidth = YES;
+    meta.minimumScaleFactor = 0.72;
+    [card addSubview:meta];
+    _metaInfoLbl = meta;
 
     card.alpha = 1.0;
     [win.rootViewController.view addSubview:card];
@@ -1140,33 +1329,34 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     }
 }
 
-// Red text positioned cleanly over top-center to cover underlying watermark without oversized box
+// Boxless, borderless, transparent top-center text only (no black box)
 - (void)ensureTopStreamBanner {
     UIWindow *win = [self modalWindow];
     win.hidden = NO;
     CGRect b = win.bounds;
     CGFloat scale = ARScreenScaleFactor(b);
     CGRect frame = ARTopStreamLabelFrameForBounds(b);
-    UIColor *maskBg = [UIColor colorWithRed:0.05 green:0.04 blue:0.06 alpha:0.96];
 
     if (!_topStreamTextGroup) {
         UIView *group = [[UIView alloc] initWithFrame:frame];
         group.userInteractionEnabled = NO;
-        group.backgroundColor = maskBg;
+        group.backgroundColor = [UIColor clearColor];
         group.opaque = NO;
-        group.layer.cornerRadius = 6.0;
-        group.clipsToBounds = YES;
+        group.layer.backgroundColor = [UIColor clearColor].CGColor;
+        group.layer.borderWidth = 0.0;
+        group.layer.shadowOpacity = 0.0;
         group.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
 
         UIColor *redInk = [UIColor colorWithRed:1.0 green:0.08 blue:0.12 alpha:1.0];
 
         UILabel *line1 = [[UILabel alloc] initWithFrame:CGRectZero];
         line1.userInteractionEnabled = NO;
-        line1.backgroundColor = maskBg;
+        line1.backgroundColor = [UIColor clearColor];
+        line1.opaque = NO;
         line1.text = ARTopStreamTgLine();
         line1.textAlignment = NSTextAlignmentCenter;
         line1.textColor = redInk;
-        line1.font = [UIFont monospacedSystemFontOfSize:11.0 * scale weight:UIFontWeightBlack];
+        line1.font = [UIFont monospacedSystemFontOfSize:11.5 * scale weight:UIFontWeightBlack];
         line1.adjustsFontSizeToFitWidth = YES;
         line1.minimumScaleFactor = 0.72;
         [group addSubview:line1];
@@ -1174,11 +1364,12 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 
         UILabel *line2 = [[UILabel alloc] initWithFrame:CGRectZero];
         line2.userInteractionEnabled = NO;
-        line2.backgroundColor = maskBg;
+        line2.backgroundColor = [UIColor clearColor];
+        line2.opaque = NO;
         line2.text = ARTopStreamSubLine();
         line2.textAlignment = NSTextAlignmentCenter;
         line2.textColor = redInk;
-        line2.font = [UIFont monospacedSystemFontOfSize:10.0 * scale weight:UIFontWeightBlack];
+        line2.font = [UIFont monospacedSystemFontOfSize:10.5 * scale weight:UIFontWeightBlack];
         line2.adjustsFontSizeToFitWidth = YES;
         line2.minimumScaleFactor = 0.75;
         [group addSubview:line2];
@@ -1188,21 +1379,15 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
         _topStreamTextGroup = group;
     } else {
         _topStreamTextGroup.frame = frame;
-        _topStreamTextGroup.backgroundColor = maskBg;
-        _topStreamTextGroup.layer.cornerRadius = 6.0;
-        _topStreamTextGroup.clipsToBounds = YES;
+        _topStreamTextGroup.backgroundColor = [UIColor clearColor];
+        _topStreamTextGroup.opaque = NO;
+        _topStreamTextGroup.layer.backgroundColor = [UIColor clearColor].CGColor;
         _topStreamTextGroup.userInteractionEnabled = NO;
-        if (_topStreamPrimaryLbl) {
-            _topStreamPrimaryLbl.backgroundColor = maskBg;
-            if (_topStreamPrimaryLbl.text.length == 0) {
-                _topStreamPrimaryLbl.text = ARTopStreamTgLine();
-            }
+        if (_topStreamPrimaryLbl && _topStreamPrimaryLbl.text.length == 0) {
+            _topStreamPrimaryLbl.text = ARTopStreamTgLine();
         }
-        if (_topStreamSubLbl) {
-            _topStreamSubLbl.backgroundColor = maskBg;
-            if (_topStreamSubLbl.text.length == 0) {
-                _topStreamSubLbl.text = ARTopStreamSubLine();
-            }
+        if (_topStreamSubLbl && _topStreamSubLbl.text.length == 0) {
+            _topStreamSubLbl.text = ARTopStreamSubLine();
         }
         [win.rootViewController.view bringSubviewToFront:_topStreamTextGroup];
     }
@@ -1214,6 +1399,11 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     if (!_statusLbl) return;
     _statusLbl.textColor = color ?: [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
     _statusLbl.text = msg ?: @"";
+}
+
+- (void)setMetaInfoMessage:(NSString *)msg {
+    if (!_metaInfoLbl) return;
+    _metaInfoLbl.text = msg ?: @"";
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -1280,6 +1470,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     if (!silent) {
         [self setStatusMessage:ARText(@"Checking key...", @"Key doğrulanıyor...")
                          color:[UIColor colorWithRed:0.86 green:0.75 blue:1.0 alpha:0.95]];
+        [self setMetaInfoMessage:@""];
     }
 
     NSString *base = AREndpointBaseURL();
@@ -1292,7 +1483,8 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:fullURL]];
     req.HTTPMethod = @"POST";
-    req.timeoutInterval = 12.0;
+    req.timeoutInterval = 10.0;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
 
@@ -1317,8 +1509,10 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                 NSString *savedExp  = ARReadVault(@"auth_exp");
                 NSString *savedUdid = ARReadVault(@"auth_udid");
                 NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-                if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && expTs > [[NSDate date] timeIntervalSince1970]) {
-                    strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                BOOL unlimited = [[ARReadVault(@"auth_unlimited") ?: @""] isEqualToString:@"1"];
+                if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && (unlimited || expTs > [[NSDate date] timeIntervalSince1970])) {
+                    strongSelf->_isUnlimitedExpiry = unlimited;
+                    strongSelf->_expiresAt = unlimited ? nil : [NSDate dateWithTimeIntervalSince1970:expTs];
                     if (!silent) {
                         [strongSelf activateSessionWithWelcome:strongSelf->_welcomeText isFirstTimeAuth:NO];
                     }
@@ -1340,51 +1534,80 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                 return;
             }
 
-            BOOL valid = [json[@"valid"] respondsToSelector:@selector(boolValue)] ? [json[@"valid"] boolValue] : NO;
-            id rawCode   = json[@"code"];
-            id rawStatus = json[@"status"];
-            id msgTr     = json[@"message_tr"];
-            id msgEn     = json[@"message_en"];
+            BOOL valid     = [json[@"valid"] respondsToSelector:@selector(boolValue)] ? [json[@"valid"] boolValue] : NO;
+            id rawCode     = json[@"code"];
+            id rawStatus   = json[@"status"];
+            id msgTr       = json[@"message_tr"];
+            id msgEn       = json[@"message_en"];
+            id rawProd     = json[@"product_name"];
+            id rawPeriod   = json[@"period_label"];
+            id rawDevLimit = json[@"device_limit"];
+            id rawDevAct   = json[@"active_devices"];
+            id rawBan      = json[@"ban_reason"];
+            id rawExpStr   = json[@"expires_at"];
 
-            NSString *code   = [rawCode isKindOfClass:[NSString class]] ? [((NSString *)rawCode) lowercaseString] : @"";
-            NSString *status = [rawStatus isKindOfClass:[NSString class]] ? [((NSString *)rawStatus) lowercaseString] : @"";
-            NSString *srvMsgTr = ([msgTr isKindOfClass:[NSString class]] && [((NSString *)msgTr) length] > 0) ? (NSString *)msgTr : @"";
-            NSString *srvMsgEn = ([msgEn isKindOfClass:[NSString class]] && [((NSString *)msgEn) length] > 0) ? (NSString *)msgEn : @"";
+            NSString *code      = [rawCode isKindOfClass:[NSString class]] ? [((NSString *)rawCode) lowercaseString] : @"";
+            NSString *status    = [rawStatus isKindOfClass:[NSString class]] ? (NSString *)rawStatus : @"";
+            NSString *statusLow = [status lowercaseString];
+            NSString *srvMsgTr  = ([msgTr isKindOfClass:[NSString class]] && [((NSString *)msgTr) length] > 0) ? (NSString *)msgTr : @"";
+            NSString *srvMsgEn  = ([msgEn isKindOfClass:[NSString class]] && [((NSString *)msgEn) length] > 0) ? (NSString *)msgEn : @"";
+            NSString *prodName  = ([rawProd isKindOfClass:[NSString class]] && [((NSString *)rawProd) length] > 0) ? (NSString *)rawProd : @"";
+            NSString *periodLbl = ([rawPeriod isKindOfClass:[NSString class]] && [((NSString *)rawPeriod) length] > 0) ? (NSString *)rawPeriod : @"";
+            NSString *banReason = ([rawBan isKindOfClass:[NSString class]] && [((NSString *)rawBan) length] > 0) ? (NSString *)rawBan : @"";
+            NSString *expStr    = ([rawExpStr isKindOfClass:[NSString class]]) ? [(NSString *)rawExpStr stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+
+            NSString *devLimStr = [rawDevLimit respondsToSelector:@selector(description)] ? [rawDevLimit description] : @"-";
+            NSString *devActStr = [rawDevAct respondsToSelector:@selector(description)] ? [rawDevAct description] : @"0";
+
             NSString *serverDisplayMsg = ARIsTurkish()
                 ? (srvMsgTr.length > 0 ? srvMsgTr : srvMsgEn)
                 : (srvMsgEn.length > 0 ? srvMsgEn : srvMsgTr);
 
-            if (valid || [code isEqualToString:@"ok"] || [status isEqualToString:@"onaylandı"] || [status isEqualToString:@"valid"] || [status isEqualToString:@"active"]) {
+            NSMutableArray<NSString *> *metaParts = [NSMutableArray array];
+            if (prodName.length > 0) [metaParts addObject:prodName];
+            if (periodLbl.length > 0) [metaParts addObject:periodLbl];
+            if (![devLimStr isEqualToString:@"-"]) {
+                [metaParts addObject:[NSString stringWithFormat:@"%@/%@", devActStr, devLimStr]];
+            }
+            NSString *metaSummary = [metaParts componentsJoinedByString:@" • "];
+            [strongSelf setMetaInfoMessage:metaSummary];
+
+            if (valid && [code isEqualToString:@"ok"]) {
+                BOOL isUnlimited = ([expStr.lowercaseString isEqualToString:@"sınırsız"] ||
+                                    [expStr.lowercaseString isEqualToString:@"unlimited"]);
+
                 NSTimeInterval expTs = [json[@"expires_ts"] respondsToSelector:@selector(doubleValue)] ? [json[@"expires_ts"] doubleValue] : 0;
-                if (expTs <= 0 && [json[@"expires_at"] respondsToSelector:@selector(doubleValue)]) {
+                if (!isUnlimited && expTs <= 0 && [json[@"expires_at"] respondsToSelector:@selector(doubleValue)]) {
                     expTs = [json[@"expires_at"] doubleValue];
                 }
-                if (expTs <= 0 && [json[@"expires_at"] isKindOfClass:[NSString class]]) {
+                if (!isUnlimited && expTs <= 0 && expStr.length > 0) {
                     NSDateFormatter *df = [[NSDateFormatter alloc] init];
                     df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
                     df.timeZone = ARIstanbulTimeZone();
-                    NSDate *d = [df dateFromString:(NSString *)json[@"expires_at"]];
+                    NSDate *d = [df dateFromString:expStr];
                     if (d) expTs = [d timeIntervalSince1970];
                 }
-                if (expTs <= 0) {
-                    expTs = [[NSDate date] dateByAddingTimeInterval:86400].timeIntervalSince1970;
+                if (!isUnlimited && expTs <= 0) {
+                    isUnlimited = YES;
                 }
 
                 NSString *cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
                 if (serverDisplayMsg.length > 0) {
-                    NSRange bulletRange = [serverDisplayMsg rangeOfString:@"•"];
-                    cleanWelcome = (bulletRange.location != NSNotFound)
-                        ? [[serverDisplayMsg substringToIndex:bulletRange.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
-                        : serverDisplayMsg;
+                    cleanWelcome = serverDisplayMsg;
                 }
-                if (cleanWelcome.length == 0) cleanWelcome = ARText(@"Welcome", @"Hoşgeldiniz");
+                if (prodName.length > 0 && ![cleanWelcome containsString:prodName]) {
+                    cleanWelcome = [NSString stringWithFormat:@"%@ • %@", cleanWelcome, prodName];
+                }
 
                 strongSelf->_welcomeText = cleanWelcome;
-                strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:expTs];
+                strongSelf->_isUnlimitedExpiry = isUnlimited;
+                strongSelf->_expiresAt = isUnlimited ? nil : [NSDate dateWithTimeIntervalSince1970:expTs];
+
                 ARWriteVault(@"auth_key", key);
                 ARWriteVault(@"remembered_key_input", key);
                 ARWriteVault(@"auth_udid", udid);
-                ARWriteVault(@"auth_exp", [NSString stringWithFormat:@"%.0f", expTs]);
+                ARWriteVault(@"auth_unlimited", isUnlimited ? @"1" : @"0");
+                ARWriteVault(@"auth_exp", isUnlimited ? @"0" : [NSString stringWithFormat:@"%.0f", expTs]);
                 if ([json[@"signature"] isKindOfClass:[NSString class]]) {
                     ARWriteVault(@"auth_sig", (NSString *)json[@"signature"]);
                 }
@@ -1392,6 +1615,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                 if (silent) {
                     [strongSelf syncModalTouchPassThrough];
                     [strongSelf ensureTopStreamBanner];
+                    [strongSelf refreshExpiryText];
                     return;
                 }
 
@@ -1403,50 +1627,45 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                     [innerSelf activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
-                // Keep locally cached valid key during a temporary non-final guest reset glitch unless server explicitly rejects/bans/expires
-                BOOL explicitRejection = ([code isEqualToString:@"expired"] ||
-                                          [code isEqualToString:@"banned"] ||
-                                          [code isEqualToString:@"revoked"] ||
-                                          [code isEqualToString:@"invalid"] ||
-                                          [code isEqualToString:@"device_limit_reached"] ||
-                                          [status containsString:@"süresi"] ||
-                                          [status containsString:@"ban"] ||
-                                          [status containsString:@"geçersiz"]);
-                NSString *savedKey = ARReadVault(@"auth_key");
-                NSString *savedExp = ARReadVault(@"auth_exp");
-                NSTimeInterval savedExpTs = savedExp ? [savedExp doubleValue] : 0;
-                BOOL localStillValid = (!explicitRejection &&
-                                      savedKey.length > 0 &&
-                                      savedExpTs > [[NSDate date] timeIntervalSince1970]);
+                // Instant kick for ANY negative response from check_key.php:
+                // not_found (deleted), inactive (Silindi / İptal Edildi), banned, expired, device_limit_reached, maintenance, empty_key, rate_limited
+                NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
+                UIColor *msgColor = [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
 
-                if (localStillValid) {
-                    strongSelf->_expiresAt = [NSDate dateWithTimeIntervalSince1970:savedExpTs];
-                    if (silent) {
-                        [strongSelf activateSessionWithWelcome:strongSelf->_welcomeText isFirstTimeAuth:NO];
-                    }
+                if ([code isEqualToString:@"not_found"] || [statusLow containsString:@"silinmiş"] || [statusLow containsString:@"bulunamadı"]) {
+                    fallbackMsg = ARText(@"Key Deleted or Not Found", @"Key Silinmiş veya Bulunamadı");
+                } else if ([code isEqualToString:@"inactive"] || [statusLow containsString:@"silindi"] || [statusLow containsString:@"iptal"]) {
+                    fallbackMsg = status.length > 0
+                        ? [NSString stringWithFormat:@"Key Aktif Değil (%@)", status]
+                        : ARText(@"Key Inactive / Cancelled", @"Key İptal Edildi / Silindi");
+                } else if ([code isEqualToString:@"banned"] || [statusLow containsString:@"ban"]) {
+                    fallbackMsg = banReason.length > 0
+                        ? [NSString stringWithFormat:@"Key Banlandı — %@", banReason]
+                        : ARText(@"Key Banned", @"Key Banlandı");
+                } else if ([code isEqualToString:@"expired"] || [statusLow containsString:@"süresi"]) {
+                    fallbackMsg = ARText(@"Key Expired", @"Key Süresi Dolmuş");
+                    msgColor = [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0];
+                } else if ([code isEqualToString:@"device_limit_reached"]) {
+                    fallbackMsg = [NSString stringWithFormat:@"Cihaz Limiti Doldu (%@/%@)", devActStr, devLimStr];
+                } else if ([code isEqualToString:@"maintenance"]) {
+                    fallbackMsg = ARText(@"System Maintenance", @"Sistem Bakımda");
+                    msgColor = [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0];
+                } else if ([code isEqualToString:@"rate_limited"]) {
+                    fallbackMsg = ARText(@"Too Many Requests", @"Çok Fazla İstek");
+                } else if ([code isEqualToString:@"empty_key"]) {
+                    fallbackMsg = ARText(@"Key Not Active", @"Key Girilmedi");
+                }
+
+                NSString *finalMsg = serverDisplayMsg.length > 0 ? serverDisplayMsg : fallbackMsg;
+
+                if (strongSelf->_authorized || silent) {
+                    [strongSelf forceKickToKeyModalWithReason:finalMsg color:msgColor];
+                    [strongSelf setMetaInfoMessage:metaSummary];
                     return;
                 }
 
                 ARClearSessionVault();
-                NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
-                if ([code isEqualToString:@"expired"] || [status containsString:@"süresi"]) {
-                    fallbackMsg = ARText(@"Key Expired", @"Key Süresi Doldu");
-                } else if ([code isEqualToString:@"banned"]) {
-                    fallbackMsg = ARText(@"Key Banned", @"Key Banlandı");
-                } else if ([code isEqualToString:@"device_limit_reached"]) {
-                    fallbackMsg = ARText(@"Device Limit Reached", @"Cihaz Limiti Doldu");
-                }
-                NSString *finalMsg = serverDisplayMsg.length > 0 ? serverDisplayMsg : fallbackMsg;
-                UIColor *msgColor = ([code isEqualToString:@"expired"] || [status containsString:@"süresi"])
-                    ? [UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0]
-                    : [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
-
-                if (silent) {
-                    [strongSelf showAuthModal];
-                    [strongSelf setStatusMessage:finalMsg color:msgColor];
-                    return;
-                }
-
+                ARDeleteVaultKey(@"auth_unlimited");
                 [strongSelf setStatusMessage:finalMsg color:msgColor];
             }
         });
@@ -1471,6 +1690,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     if (!_expiryLbl) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, lblY, lblW, lblH)];
         lbl.userInteractionEnabled = NO;
+        lbl.backgroundColor = [UIColor clearColor];
         lbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 * scale weight:UIFontWeightSemibold];
         lbl.textColor = [UIColor colorWithRed:0.92 green:0.86 blue:1.0 alpha:0.95];
         lbl.adjustsFontSizeToFitWidth = YES;
@@ -1508,6 +1728,10 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 
 - (void)refreshExpiryText {
     if (!_expiryLbl || !_authorized) return;
+    if (_isUnlimitedExpiry) {
+        _expiryLbl.text = ARText(@"Key Expiration Date: Unlimited", @"Key Expiration Date: Sınırsız");
+        return;
+    }
     if (!_expiresAt) {
         _expiryLbl.text = @"Key Expiration Date: -";
         return;
@@ -1530,7 +1754,8 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 - (void)startWatchdog {
     [_watchTimer invalidate];
     _tickCounter = 0;
-    _watchTimer = [NSTimer scheduledTimerWithTimeInterval:5.0
+    // Live 2.0s watchdog + periodic server re-check every 6.0s so deleted/banned/expired keys kick immediately
+    _watchTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
                                                  target:self
                                                selector:@selector(onWatchTick)
                                                userInfo:nil
@@ -1541,27 +1766,28 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
 - (void)onWatchTick {
     _tickCounter++;
     if (ARIsDebuggerAttached()) {
-        ARClearSessionVault();
-        [self removeActiveOverlays];
-        self->_authorized = NO;
-        [self showAuthModal];
+        [self forceKickToKeyModalWithReason:ARText(@"Security Alert", @"Güvenlik Uyarısı")
+                                      color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
         return;
     }
-    if (_expiresAt && [[NSDate date] compare:_expiresAt] != NSOrderedAscending) {
-        ARClearSessionVault();
-        [self removeActiveOverlays];
-        self->_authorized = NO;
-        [self showAuthModal];
+    if (!_isUnlimitedExpiry && _expiresAt && [[NSDate date] compare:_expiresAt] != NSOrderedAscending) {
+        [self forceKickToKeyModalWithReason:ARText(@"Key Expired", @"Key Süresi Dolmuş")
+                                      color:[UIColor colorWithRed:0.96 green:0.68 blue:0.28 alpha:1.0]];
         return;
     }
     if (_authorized) {
         [self syncModalTouchPassThrough];
         [self ensureTopStreamBanner];
+        ARSweepAllWindowsForLegacyWatermark(_modalWin);
     }
-    if (_tickCounter % 12 == 0) {
+    // Re-verify against check_key.php every 6 seconds (3 ticks * 2s)
+    if (_tickCounter % 3 == 0) {
         NSString *savedKey = ARReadVault(@"auth_key");
         if (savedKey.length > 0) {
             [self verifyKey:savedKey silent:YES];
+        } else if (_authorized) {
+            [self forceKickToKeyModalWithReason:ARText(@"Key Not Active", @"Key Aktif Değil")
+                                          color:[UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0]];
         }
     }
 }
