@@ -388,8 +388,8 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *res = [str copy];
 
     NSArray<NSString *> *rcHaxPatterns = @[
-        @"RC[\s_\-]*HAX",
-        @"RC[\s_\-]*HX",
+        @"RC[\\s_\\-]*HAX",
+        @"RC[\\s_\\-]*HX",
         @"RCHAX",
         @"RCHX"
     ];
@@ -763,6 +763,8 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     return [super pointInside:point withEvent:event];
 }
 @end
+
+static void ARInstallMeemoAndAnogsIntegration(void);
 
 @interface AriosMenuKeyManager : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) ARKeyModalWindow *modalWin;
