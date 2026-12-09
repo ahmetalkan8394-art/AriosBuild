@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CFNetwork/CFNetwork.h>
+#import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -388,8 +389,8 @@ static NSString *ARTransformBrandString(NSString *str) {
     NSString *res = [str copy];
 
     NSArray<NSString *> *rcHaxPatterns = @[
-        @"RC[\\s_\\-]*HAX",
-        @"RC[\\s_\\-]*HX",
+        @"RC[\s_\-]*HAX",
+        @"RC[\s_\-]*HX",
         @"RCHAX",
         @"RCHX"
     ];
@@ -882,6 +883,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     _welcomeText = ARText(@"Welcome", @"Hoşgeldiniz");
 
     ARInstallBrandHooks();
+    ARInstallMeemoIntegrationHooks();
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleOrientationChange)
@@ -1827,4 +1829,309 @@ static void AriosEntry(void) {
         ARScheduleLaunchInit();
     }];
     ARScheduleLaunchInit();
+}
+
+
+#pragma mark - MeemoApp Reset Guest & Anogs / Bypass Integration
+
+// Video analizinden (0x00E79740 - 0x00E798B0) tespit edilen IMGUI/MeemoApp Reset Guest & Guest Token anahtarları:
+// sid_guid, anonymous, sid.sessionuuid, openid, guest_kunks, ique_kliks, nksession, device_id,
+// id.uuid, Warning!, Reset Guest, Preferences.plist, Engine/Saved, AnonymousId, LinkSessionUUID, kUniquesUUID, id.com
+
+static BOOL ARDetectAnogsOrBypassModule(void) {
+    uint32_t imgCount = _dyld_image_count();
+    for (uint32_t i = 0; i < imgCount; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        NSString *low = [NSString stringWithUTF8String:name].lowercaseString;
+        if ([low containsString:@"anogs"] || [low containsString:@"bypass"] || [low containsString:@"meemo"]) {
+            return YES;
+        }
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *dirs = @[
+        [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: @"",
+        [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject] ?: @"",
+        [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject] ?: @""
+    ];
+    for (NSString *dir in dirs) {
+        if (dir.length == 0) continue;
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+        for (NSString *item in items) {
+            NSString *low = item.lowercaseString;
+            if ([low containsString:@"anogs"] || [low containsString:@"bypass"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static NSString *ARFreshGuestUUIDString(void) {
+    NSString *u = [[NSUUID UUID] UUIDString];
+    return [u lowercaseString];
+}
+
+static NSString *ARFreshGuestHexToken32(void) {
+    NSString *u = [[[NSUUID UUID] UUIDString] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    return [u lowercaseString];
+}
+
+// Reset Guest tetiklendiğinde sadece oyunun guest/anonymous kimliklerini tazeler; Arios izole kasasına DOKUNMAZ
+static void ARPerformFullGuestReset(void) {
+    NSString *newGuestUUID   = ARFreshGuestUUIDString();
+    NSString *newDeviceUUID  = ARFreshGuestUUIDString();
+    NSString *newSessionUUID = ARFreshGuestUUIDString();
+    NSString *newAnonId      = ARFreshGuestHexToken32();
+    NSString *newOpenId      = ARFreshGuestHexToken32();
+    NSString *newUniqueId    = ARFreshGuestHexToken32();
+
+    // 1) NSUserDefaults üzerindeki guest / session / device anahtarlarını yenile
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary<NSString *, id> *allDefaults = [ud dictionaryRepresentation];
+    NSArray<NSString *> *guestTokens = @[
+        @"sid_guid", @"anonymous", @"sessionuuid", @"openid", @"guest",
+        @"nksession", @"device_id", @"id.uuid", @"anonymousid",
+        @"linksessionuuid", @"kuniquesuuid", @"kunks", @"kliks"
+    ];
+    for (NSString *k in allDefaults.allKeys) {
+        NSString *low = k.lowercaseString;
+        // Arios kasasına veya ayarına ait anahtarları koru
+        if ([low containsString:@"arios"] || [low containsString:@"ar_guard"] || [low containsString:@"ar_iso"]) {
+            continue;
+        }
+        for (NSString *tok in guestTokens) {
+            if ([low containsString:tok]) {
+                [ud setObject:newGuestUUID forKey:k];
+                break;
+            }
+        }
+    }
+    [ud setObject:newGuestUUID   forKey:@"sid_guid"];
+    [ud setObject:newAnonId      forKey:@"AnonymousId"];
+    [ud setObject:newSessionUUID forKey:@"LinkSessionUUID"];
+    [ud setObject:newUniqueId    forKey:@"kUniquesUUID"];
+    [ud setObject:newDeviceUUID  forKey:@"device_id"];
+    [ud setObject:newOpenId      forKey:@"openid"];
+    [ud synchronize];
+
+    // 2) Oyun / IMGUI Guest Plist ve önbellek dosyalarını temizle & yeni kimlik yaz (Library/Preferences & Documents/Engine/Saved)
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *libDir = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
+    NSString *docDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
+
+    // Library/Preferences içinde Arios olmayan guest/anonymous plist dosyalarını güncelle
+    NSString *prefsDir = [libDir stringByAppendingPathComponent:@"Preferences"];
+    NSArray<NSString *> *prefFiles = [fm contentsOfDirectoryAtPath:prefsDir error:nil];
+    for (NSString *file in prefFiles) {
+        if (![file.pathExtension.lowercaseString isEqualToString:@"plist"]) continue;
+        NSString *fullPath = [prefsDir stringByAppendingPathComponent:file];
+        NSMutableDictionary *plistDict = [NSMutableDictionary dictionaryWithContentsOfFile:fullPath];
+        if (!plistDict) continue;
+        BOOL modified = NO;
+        for (NSString *pk in [plistDict.allKeys copy]) {
+            NSString *low = pk.lowercaseString;
+            if ([low containsString:@"arios"] || [low containsString:@"ar_guard"]) continue;
+            for (NSString *tok in guestTokens) {
+                if ([low containsString:tok]) {
+                    plistDict[pk] = newGuestUUID;
+                    modified = YES;
+                    break;
+                }
+            }
+        }
+        if (modified) {
+            [plistDict writeToFile:fullPath atomically:YES];
+        }
+    }
+
+    // Documents/Engine/Saved altındaki geçici guest/anonymous izlerini temizle (Arios dosyalarına dokunmadan)
+    NSString *engineSaved = [[docDir stringByAppendingPathComponent:@"Engine"] stringByAppendingPathComponent:@"Saved"];
+    NSArray<NSString *> *savedSubpaths = [fm subpathsOfDirectoryAtPath:engineSaved error:nil];
+    for (NSString *rel in savedSubpaths) {
+        NSString *low = rel.lowercaseString;
+        if ([low containsString:@"guest"] || [low containsString:@"anonymous"] || [low containsString:@"session"] || [low containsString:@"openid"]) {
+            NSString *targetPath = [engineSaved stringByAppendingPathComponent:rel];
+            [fm removeItemAtPath:targetPath error:nil];
+        }
+    }
+
+    // 3) Keychain üzerinde SADECE oyunun guest/anonymous kayıtlarını temizle (ARIsolatedServiceName hariç!)
+    NSString *protectedAriosService = ARIsolatedServiceName();
+    NSArray *secClasses = @[
+        (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecClassInternetPassword
+    ];
+    for (id secClass in secClasses) {
+        NSDictionary *q = @{
+            (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecReturnAttributes: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll
+        };
+        CFTypeRef resRef = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &resRef) == errSecSuccess && resRef) {
+            NSArray *items = (__bridge_transfer NSArray *)resRef;
+            for (NSDictionary *item in items) {
+                NSString *srv = [item[(__bridge id)kSecAttrService] description] ?: @"";
+                NSString *acc = [item[(__bridge id)kSecAttrAccount] description] ?: @"";
+                if (protectedAriosService.length > 0 && [srv isEqualToString:protectedAriosService]) {
+                    continue; // Arios lisans kasasını kesinlikle koru
+                }
+                NSString *comb = [[NSString stringWithFormat:@"%@ %@", srv, acc] lowercaseString];
+                if ([comb containsString:@"guest"] || [comb containsString:@"anonymous"] ||
+                    [comb containsString:@"openid"] || [comb containsString:@"sid_guid"] ||
+                    [comb containsString:@"session"] || [comb containsString:@"device_id"]) {
+                    NSMutableDictionary *delQ = [NSMutableDictionary dictionary];
+                    delQ[(__bridge id)kSecClass] = secClass;
+                    if (item[(__bridge id)kSecAttrService]) delQ[(__bridge id)kSecAttrService] = item[(__bridge id)kSecAttrService];
+                    if (item[(__bridge id)kSecAttrAccount]) delQ[(__bridge id)kSecAttrAccount] = item[(__bridge id)kSecAttrAccount];
+                    SecItemDelete((__bridge CFDictionaryRef)delQ);
+                }
+            }
+        }
+    }
+
+    // 4) Arios üst banner ve touch pass-through durumunu tazele
+    [[AriosMenuKeyManager shared] syncModalTouchPassThrough];
+    [[AriosMenuKeyManager shared] ensureTopStreamBanner];
+}
+
+// MeemoApp menüsünde "Bypass Inactive" yazısını anogs/bypass yüklüyken "Bypass Active" olarak düzeltir
+static NSString *ARPatchBypassStatusText(NSString *text) {
+    if (![text isKindOfClass:[NSString class]] || text.length == 0) return text;
+    if ([text rangeOfString:@"Bypass" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+        [text rangeOfString:@"Inactive" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        if (ARDetectAnogsOrBypassModule()) {
+            NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:@"Inactive"
+                                                                               options:NSRegularExpressionCaseInsensitive
+                                                                                 error:nil];
+            return [rx stringByReplacingMatchesInString:text
+                                                options:0
+                                                  range:NSMakeRange(0, text.length)
+                                           withTemplate:@"Active"];
+        }
+    }
+    return text;
+}
+
+static void ARSweepViewForBypassAndResetHook(UIView *view, int depth) {
+    if (!view || depth > 12) return;
+    if ([view isKindOfClass:[UILabel class]]) {
+        UILabel *lbl = (UILabel *)view;
+        NSString *t = lbl.text;
+        if (t.length > 0) {
+            NSString *patched = ARPatchBypassStatusText(t);
+            if (![patched isEqualToString:t]) {
+                lbl.text = patched;
+                lbl.textColor = [UIColor colorWithRed:0.25 green:0.95 blue:0.55 alpha:1.0];
+            }
+        }
+    } else if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *btn = (UIButton *)view;
+        NSString *t = [btn titleForState:UIControlStateNormal] ?: btn.titleLabel.text;
+        if (t.length > 0) {
+            NSString *patched = ARPatchBypassStatusText(t);
+            if (![patched isEqualToString:t]) {
+                [btn setTitle:patched forState:UIControlStateNormal];
+            }
+        }
+    }
+    for (UIView *sub in [view.subviews copy]) {
+        ARSweepViewForBypassAndResetHook(sub, depth + 1);
+    }
+}
+
+static IMP orig_AR_UIControl_sendAction = NULL;
+static void hooked_AR_UIControl_sendAction(UIControl *self, SEL _cmd, SEL action, id target, UIEvent *event) {
+    NSString *selStr = action ? NSStringFromSelector(action) : @"";
+    NSString *labelStr = @"";
+    if ([self isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)self;
+        labelStr = [b titleForState:UIControlStateNormal] ?: b.titleLabel.text ?: @"";
+    }
+    if ([labelStr rangeOfString:@"Reset Guest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [selStr rangeOfString:@"resetGuest" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [selStr rangeOfString:@"reset_guest" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        ARPerformFullGuestReset();
+    }
+    if (orig_AR_UIControl_sendAction) {
+        ((void (*)(id, SEL, SEL, id, UIEvent *))orig_AR_UIControl_sendAction)(self, _cmd, action, target, event);
+    }
+}
+
+static IMP orig_AR_NSUserDefaults_setObject = NULL;
+static void hooked_AR_NSUserDefaults_setObject(NSUserDefaults *self, SEL _cmd, id value, NSString *defaultName) {
+    if (orig_AR_NSUserDefaults_setObject) {
+        ((void (*)(id, SEL, id, NSString *))orig_AR_NSUserDefaults_setObject)(self, _cmd, value, defaultName);
+    }
+    if ([defaultName isKindOfClass:[NSString class]]) {
+        NSString *low = defaultName.lowercaseString;
+        if ([low containsString:@"resetguest"] || [low containsString:@"reset_guest"]) {
+            ARPerformFullGuestReset();
+        }
+    }
+}
+
+// ImGui / OpenGL / Metal tabanlı MeemoApp menüsü için dokunma ve durum takipçisi
+static NSTimer *g_meemoSyncTimer = nil;
+static void ARStartMeemoMenuSyncLoop(void) {
+    if (g_meemoSyncTimer) return;
+    g_meemoSyncTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
+                                                       repeats:YES
+                                                         block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        for (UIWindow *w in ARAllAppWindows()) {
+            ARSweepViewForBypassAndResetHook(w, 0);
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:g_meemoSyncTimer forMode:NSRunLoopCommonModes];
+}
+
+static void ARInstallMeemoIntegrationHooks(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Method mCtrl = class_getInstanceMethod([UIControl class], @selector(sendAction:to:forEvent:));
+        if (mCtrl) {
+            orig_AR_UIControl_sendAction = method_setImplementation(mCtrl, (IMP)hooked_AR_UIControl_sendAction);
+        }
+
+        Method mUD = class_getInstanceMethod([NSUserDefaults class], @selector(setObject:forKey:));
+        if (mUD) {
+            orig_AR_NSUserDefaults_setObject = method_setImplementation(mUD, (IMP)hooked_AR_NSUserDefaults_setObject);
+        }
+
+        // Mevcut UILabel setText: hook'unu koruyarak üstüne Bypass Active/Inactive düzeltmesini sar
+        Method mLbl = class_getInstanceMethod([UILabel class], @selector(setText:));
+        if (mLbl) {
+            IMP currentLblImp = method_getImplementation(mLbl);
+            method_setImplementation(mLbl, imp_implementationWithBlock(^(UILabel *lbl, NSString *txt) {
+                NSString *patched = ARPatchBypassStatusText(txt);
+                if (txt && patched && ![patched isEqualToString:txt]) {
+                    lbl.textColor = [UIColor colorWithRed:0.25 green:0.95 blue:0.55 alpha:1.0];
+                }
+                ((void (*)(id, SEL, NSString *))currentLblImp)(lbl, @selector(setText:), patched);
+            }));
+        }
+
+        // Mevcut UIButton setTitle:forState: hook'unu koruyarak üstüne Bypass Active/Inactive düzeltmesini sar
+        Method mBtn = class_getInstanceMethod([UIButton class], @selector(setTitle:forState:));
+        if (mBtn) {
+            IMP currentBtnImp = method_getImplementation(mBtn);
+            method_setImplementation(mBtn, imp_implementationWithBlock(^(UIButton *btn, NSString *title, UIControlState state) {
+                NSString *patched = ARPatchBypassStatusText(title);
+                ((void (*)(id, SEL, NSString *, UIControlState))currentBtnImp)(btn, @selector(setTitle:forState:), patched, state);
+            }));
+        }
+
+        // Harici dylib/menü tetiklemeleri için bildirim dinleyicisi
+        [[NSNotificationCenter defaultCenter] addObserverForName:@"MeemoResetGuestNotification"
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification * _Nonnull note) {
+            (void)note;
+            ARPerformFullGuestReset();
+        }];
+
+        ARStartMeemoMenuSyncLoop();
+    });
 }
