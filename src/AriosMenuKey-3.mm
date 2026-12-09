@@ -345,6 +345,13 @@ static void ARDeleteVaultKey(NSString *key) {
     ARSaveMirrorValue(acc, nil);
 }
 
+static BOOL ARReadVaultBoolFlag(NSString *key) {
+    NSString *val = ARReadVault(key);
+    if (![val isKindOfClass:[NSString class]] || val.length == 0) return NO;
+    NSString *clean = [[val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    return ([clean isEqualToString:@"1"] || [clean isEqualToString:@"true"] || [clean isEqualToString:@"yes"]);
+}
+
 // Called on deletion/ban/expiry/rejection or debugger detection; never by MeemoApp guest reset.
 static void ARClearSessionVault(void) {
     for (NSString *k in @[@"auth_key", @"auth_exp", @"auth_sig", @"auth_udid"]) {
@@ -890,7 +897,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
     NSString *savedUdid = ARReadVault(@"auth_udid");
     NSString *curUdid   = ARDeviceUUID();
     NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-    BOOL unlimited = [[ARReadVault(@"auth_unlimited") ?: @""] isEqualToString:@"1"];
+    BOOL unlimited = ARReadVaultBoolFlag(@"auth_unlimited");
 
     if (savedKey.length > 0 && [savedUdid isEqualToString:curUdid] && (unlimited || expTs > [[NSDate date] timeIntervalSince1970])) {
         self->_isUnlimitedExpiry = unlimited;
@@ -1509,7 +1516,7 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                 NSString *savedExp  = ARReadVault(@"auth_exp");
                 NSString *savedUdid = ARReadVault(@"auth_udid");
                 NSTimeInterval expTs = savedExp ? [savedExp doubleValue] : 0;
-                BOOL unlimited = [[ARReadVault(@"auth_unlimited") ?: @""] isEqualToString:@"1"];
+                BOOL unlimited = ARReadVaultBoolFlag(@"auth_unlimited");
                 if ([savedKey isEqualToString:key] && [savedUdid isEqualToString:udid] && (unlimited || expTs > [[NSDate date] timeIntervalSince1970])) {
                     strongSelf->_isUnlimitedExpiry = unlimited;
                     strongSelf->_expiresAt = unlimited ? nil : [NSDate dateWithTimeIntervalSince1970:expTs];
@@ -1627,8 +1634,6 @@ static CGRect ARTopStreamLabelFrameForBounds(CGRect b) {
                     [innerSelf activateSessionWithWelcome:cleanWelcome isFirstTimeAuth:YES];
                 });
             } else {
-                // Instant kick for ANY negative response from check_key.php:
-                // not_found (deleted), inactive (Silindi / İptal Edildi), banned, expired, device_limit_reached, maintenance, empty_key, rate_limited
                 NSString *fallbackMsg = ARText(@"Key Not Active", @"Key Aktif Değil");
                 UIColor *msgColor = [UIColor colorWithRed:0.95 green:0.42 blue:0.45 alpha:1.0];
 
